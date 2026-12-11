@@ -1,0 +1,64 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-serif: 'Instrument Serif', Georgia, serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+
+    --bg: #faf8f4;
+    --surface: #ffffff;
+    --surface-soft: #f3efe8;
+    --border: #e6dfd5;
+    --ink: #171513;
+    --ink-muted: #6d655b;
+    --accent: #c86428;
+    --accent-soft: rgba(200, 100, 40, 0.11);
+  }
+
+  .dark {
+    --bg: #0b0a0e;
+    --surface: #141219;
+    --surface-soft: #1c1923;
+    --border: rgba(255, 255, 255, 0.09);
+    --ink: #f4efe6;
+    --ink-muted: #9e968a;
+    --accent: #e5874d;
+    --accent-soft: rgba(229, 135, 77, 0.14);
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--bg);
+    color: var(--ink);
+    transition: background-color 200ms ease, color 200ms ease;
+    overflow-x: hidden;
+  }
+}
+
+.font-serif-editorial {
+  font-family: var(--font-serif);
+}
+
+.font-mono-tech {
+  font-family: var(--font-mono);
+}
+
+@keyframes gentlePulse {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.7;
+  }
+  70% {
+    transform: scale(1.25);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.25);
+    opacity: 0;
+  }
+}
+
+.animate-pulse-ring {
+  animation: gentlePulse 1.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
