@@ -170,13 +170,16 @@ describe('All 10 Hindustani Thaats, Prahar Clock & Raga Dataset Integrity', () =
     expect(getCurrentPrahar(makeDate(2))).toBe('midnight')
   })
 
-  it('has complete metadata and songs for all 21 Ragas', () => {
-    expect(RAGAS.length).toBe(21)
+  it('has complete metadata, unique IDs, and songs for all 100 Ragas', () => {
+    expect(RAGAS.length).toBe(100)
+    const ids = new Set(RAGAS.map((r) => r.id))
+    expect(ids.size).toBe(100)
+    expect(ids.has('kalawati')).toBe(true)
     for (const r of RAGAS) {
-      expect(r.swaras.length).toBeGreaterThanOrEqual(5)
-      expect(r.aaroh.length).toBeGreaterThanOrEqual(5)
-      expect(r.avroh.length).toBeGreaterThanOrEqual(5)
-      expect(r.pakad.length).toBeGreaterThanOrEqual(5)
+      expect(r.swaras.length).toBeGreaterThanOrEqual(4)
+      expect(r.aaroh.length).toBeGreaterThanOrEqual(4)
+      expect(r.avroh.length).toBeGreaterThanOrEqual(4)
+      expect(r.pakad.length).toBeGreaterThanOrEqual(4)
       expect(r.songs.length).toBeGreaterThanOrEqual(2)
     }
   })

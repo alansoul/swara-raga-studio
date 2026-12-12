@@ -1,4 +1,4 @@
-import { RAGAS, SWARA_CODE_TO_SEMITONE, SWARA_TABLE } from '../data/ragas'
+import { CORE_RAGAS, RAGAS, SWARA_CODE_TO_SEMITONE, SWARA_TABLE } from '../data/ragas'
 import type {
   NoteSegment,
   RagaDefinition,
@@ -154,23 +154,26 @@ function computeWindowStability(
       seq.push(code)
     }
     const norm = hist.map((c) => (total > 0 ? c / total : 0))
-    let bestId = ''
+    const windowScores: Array<{ id: string; confidence: number }> = []
     let bestScore = -1
     for (const r of RAGAS) {
       const s = scoreRagaForHistogram(r, norm, seq, 100)
+      windowScores.push({ id: r.id, confidence: s.confidence })
       if (s.confidence > bestScore) {
         bestScore = s.confidence
-        bestId = r.id
       }
     }
-    if (bestId) {
-      stabilityCounts.set(bestId, (stabilityCounts.get(bestId) ?? 0) + 1)
+    for (const ws of windowScores) {
+      if (ws.confidence >= bestScore - 4) {
+        const credit = Math.max(0.25, 1 - (bestScore - ws.confidence) * 0.15)
+        stabilityCounts.set(ws.id, (stabilityCounts.get(ws.id) ?? 0) + credit)
+      }
     }
   }
 
   const out = new Map<string, number>()
   for (const [id, hits] of stabilityCounts.entries()) {
-    out.set(id, Math.round((hits / numWindows) * 100))
+    out.set(id, Math.min(100, Math.round((hits / numWindows) * 100)))
   }
   return out
 }
@@ -237,27 +240,34 @@ export function identifyRagasFromMidiEvents(
     const histogram = rawCounts.map((c) => (totalWeight > 0 ? c / totalWeight : 0))
     const stabilityMap = computeWindowStability(midiEvents, tonic)
 
+    const coreIds = new Set(CORE_RAGAS.map((c) => c.id))
     const scored = RAGAS.map((r) => {
       const stab = stabilityMap.get(r.id) ?? 100
       return scoreRagaForHistogram(r, histogram, seq, stab)
     }).sort((a, b) => {
-      // Rank primarily by full-duration tonal & Pakad confidence, with small long-term stability tie-breaker
-      const scoreA = a.confidence * 0.94 + a.longTermStability * 0.06
-      const scoreB = b.confidence * 0.94 + b.longTermStability * 0.06
+      // Rank primarily by full-duration tonal & Pakad confidence, with small long-term stability & core-raga tie-breakers
+      const coreBonusA = coreIds.has(a.raga.id) ? 1.5 : 0
+      const coreBonusB = coreIds.has(b.raga.id) ? 1.5 : 0
+      const scoreA = a.confidence * 0.94 + a.longTermStability * 0.06 + coreBonusA
+      const scoreB = b.confidence * 0.94 + b.longTermStability * 0.06 + coreBonusB
       return scoreB - scoreA
     })
 
     const topResult = scored[0]
-    const bassAnchorScore = totalBass > 0 ? (bassPcWeights[tonic] / totalBass) * 18 : 0
+    const bassAnchorScore = totalBass > 0 ? (bassPcWeights[tonic] / totalBass) * 22 : 0
     const cadenceAnchorScore = (tailPcCounts[tonic] / Math.max(1, tailEvents.length)) * 10
     const fifthPairBonus = Math.min(histogram[0], histogram[7]) * 42
+    const maxNonTonic = Math.max(...histogram.slice(1))
+    const weakTonicPenalty =
+      histogram[0] < maxNonTonic * 0.4 ? (maxNonTonic - histogram[0]) * 55 : 0
     const saPaBonus =
-      histogram[0] * 22 +
+      histogram[0] * 42 +
       histogram[7] * 14 +
       fifthPairBonus +
       bassAnchorScore +
-      cadenceAnchorScore +
-      (topResult ? topResult.pakadMatches * 4 + topResult.longTermStability * 0.08 : 0)
+      cadenceAnchorScore -
+      weakTonicPenalty +
+      (topResult ? topResult.pakadMatches * 3 + topResult.longTermStability * 0.06 : 0)
     const effectiveTop = (topResult?.confidence ?? 0) + saPaBonus
 
     if (effectiveTop > bestTopScore) {

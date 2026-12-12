@@ -106,6 +106,8 @@ export function detectPitchYIN(
 export class SwaraAudioEngine {
   private ctx: AudioContext | null = null
   private analyser: AnalyserNode | null = null
+  private outputAnalyser: AnalyserNode | null = null
+  private audioElNodeMap = new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>()
   private stream: MediaStream | null = null
   private sourceNode: MediaStreamAudioSourceNode | null = null
   private rafId: number | null = null
@@ -120,11 +122,29 @@ export class SwaraAudioEngine {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
       this.ctx = new AudioCtx({ latencyHint: 'interactive' })
+      this.outputAnalyser = this.ctx.createAnalyser()
+      this.outputAnalyser.fftSize = 256
+      this.outputAnalyser.smoothingTimeConstant = 0.78
+      this.outputAnalyser.connect(this.ctx.destination)
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume()
     }
     return this.ctx
+  }
+
+  public getOutputAnalyser(): AnalyserNode | null {
+    return this.analyser ?? this.outputAnalyser
+  }
+
+  public attachAudioElementVisualizer(el: HTMLAudioElement) {
+    const ctx = this.ensureContext()
+    let src = this.audioElNodeMap.get(el)
+    if (!src) {
+      src = ctx.createMediaElementSource(el)
+      this.audioElNodeMap.set(el, src)
+      src.connect(this.outputAnalyser!)
+    }
   }
 
   public async analyzeAudioUrl(
@@ -447,7 +467,7 @@ export class SwaraAudioEngine {
     g1.connect(filter)
     g2.connect(filter)
     filter.connect(amp)
-    amp.connect(ctx.destination)
+    amp.connect(this.outputAnalyser ?? ctx.destination)
 
     osc1.start(now)
     osc2.start(now)
@@ -509,7 +529,7 @@ export class SwaraAudioEngine {
     filter.frequency.value = 1150
 
     filter.connect(master)
-    master.connect(ctx.destination)
+    master.connect(this.outputAnalyser ?? ctx.destination)
 
     const oscs = freqs.map((f) => {
       const o = ctx.createOscillator()
@@ -554,7 +574,7 @@ export class SwaraAudioEngine {
     const master = ctx.createGain()
     master.gain.setValueAtTime(0.0001, now)
     master.gain.linearRampToValueAtTime(volume, now + 0.8)
-    master.connect(ctx.destination)
+    master.connect(this.outputAnalyser ?? ctx.destination)
 
     // Warm Tanpura bed
     const bedFilter = ctx.createBiquadFilter()

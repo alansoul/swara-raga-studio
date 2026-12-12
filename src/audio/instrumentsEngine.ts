@@ -16,6 +16,7 @@ export class InstrumentsEngine {
   private wetGain: GainNode | null = null
   private convolver: ConvolverNode | null = null
   private compressor: DynamicsCompressorNode | null = null
+  private outputAnalyser: AnalyserNode | null = null
   private noiseBuffer: AudioBuffer | null = null
 
   private activeVoices = new Map<string, VoiceHandle>()
@@ -52,11 +53,16 @@ export class InstrumentsEngine {
       this.convolver = this.ctx.createConvolver()
       this.convolver.buffer = this.createConcertHallIR(this.ctx, 2.35, 2.7)
 
+      this.outputAnalyser = this.ctx.createAnalyser()
+      this.outputAnalyser.fftSize = 256
+      this.outputAnalyser.smoothingTimeConstant = 0.78
+
       this.dryGain.connect(this.compressor)
       this.wetGain.connect(this.convolver)
       this.convolver.connect(this.compressor)
       this.compressor.connect(this.masterGain)
-      this.masterGain.connect(this.ctx.destination)
+      this.masterGain.connect(this.outputAnalyser)
+      this.outputAnalyser.connect(this.ctx.destination)
 
       this.noiseBuffer = this.createNoiseBuffer(this.ctx, 2.0)
     }
@@ -64,6 +70,10 @@ export class InstrumentsEngine {
       void this.ctx.resume()
     }
     return this.ctx
+  }
+
+  public getOutputAnalyser(): AnalyserNode | null {
+    return this.outputAnalyser
   }
 
   public setMasterVolume(val: number) {

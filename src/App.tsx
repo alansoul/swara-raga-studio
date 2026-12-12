@@ -8,7 +8,7 @@ import { RagaDetailPanel } from './components/RagaDetailPanel'
 import { RagaExplorerView } from './components/RagaExplorerView'
 import { InstrumentsStudioView } from './components/studio/InstrumentsStudioView'
 import { SideInstrumentTheme, type SideThemeKind } from './components/studio/SideInstrumentTheme'
-import { RAGAS, getCurrentPrahar } from './data/ragas'
+import { PRAHAR_INFO, RAGAS, getCurrentPrahar } from './data/ragas'
 import type { RagaDefinition } from './types/raga'
 import type { InstrumentId } from './types/studio'
 
@@ -79,15 +79,37 @@ export function App() {
     { id: 'learn', label: 'Learn Swaras', shortLabel: 'Swaras', icon: Music },
   ]
 
-  const sideTheme: SideThemeKind = activeTab === 'instruments' ? studioInstrument : 'classical'
+  const sideThemes: { left: SideThemeKind; right: SideThemeKind } =
+    activeTab === 'instruments'
+      ? { left: studioInstrument, right: studioInstrument }
+      : activeTab === 'ragas'
+        ? { left: 'veena', right: 'classical' }
+        : activeTab === 'mood'
+          ? { left: 'tabla', right: 'veena' }
+          : activeTab === 'learn'
+            ? { left: 'veena', right: 'harp' }
+            : { left: 'classical', right: 'tabla' }
+
+  const activePraharLabel = PRAHAR_INFO[getCurrentPrahar()].label
 
   return (
     <div className="relative min-h-screen flex flex-col pb-24 md:pb-10">
-      {/* Instrument-Adaptive Blended Side Artwork */}
-      <SideInstrumentTheme theme={sideTheme} />
-      {/* Minimal Sticky Header */}
-      <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/85 backdrop-blur-xl">
-        <div className="mx-auto max-w-5xl px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3">
+      {/* Subtle Top Stage Canopy Glow behind Header & Upper Main Area */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-x-0 top-0 h-80 z-0"
+        style={{
+          background:
+            'radial-gradient(ellipse 68% 72% at 50% -12%, rgba(200, 100, 40, 0.13), transparent 72%)',
+        }}
+      />
+
+      {/* Full-Height Instrument-Adaptive Blended Side Artwork */}
+      <SideInstrumentTheme theme={sideThemes.left} rightTheme={sideThemes.right} />
+
+      {/* Balanced Frosted Studio Header */}
+      <header className="sticky top-0 z-30 border-b border-[var(--border)]/80 bg-[var(--bg)]/72 backdrop-blur-2xl shadow-[0_1px_20px_rgba(120,75,35,0.05)]">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-10 py-3.5 flex items-center justify-between gap-3">
           <button
             type="button"
             onClick={() => {
@@ -133,8 +155,13 @@ export function App() {
             })}
           </nav>
 
-          {/* Classical Ambient Theme + Light/Dark Toggle */}
+          {/* Live Prahar + Classical Ambient Theme + Light/Dark Toggle */}
           <div className="flex items-center gap-2">
+            <span className="hidden lg:inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/80 px-3 py-1.5 text-[11px] font-mono-tech text-[var(--ink-muted)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+              {activePraharLabel} · A4=440Hz
+            </span>
+
             <button
               type="button"
               onClick={() => setAmbientThemeOn((a) => !a)}

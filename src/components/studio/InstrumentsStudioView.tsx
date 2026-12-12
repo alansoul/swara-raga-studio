@@ -28,6 +28,7 @@ import type {
   VocalTelemetry,
   VocalTrackerSettings,
 } from '../../types/studio'
+import { LiveWaveformCanvas } from '../LiveWaveformCanvas'
 import { SwaraGlyph } from '../SwaraNotation'
 import { InstrumentArtwork } from './InstrumentArtwork'
 import {
@@ -841,6 +842,14 @@ export function InstrumentsStudioView({ tonicSemitone, onActiveInstrumentChange 
         {activeInstrument === 'drums' && (
           <DrumsView onHitDrum={(p) => handleHitDrum(p, 0.92)} recentHits={recentDrumHits} />
         )}
+
+        {/* Real-Time Audio Waveform & Harmonic Spectrum */}
+        <LiveWaveformCanvas
+          getAnalyser={() => instrumentsEngine.getOutputAnalyser()}
+          accentColor={currentMeta.accent}
+          height={68}
+          label={`${currentMeta.name} · Live Waveform`}
+        />
 
         {/* Subtle Keyboard Legend */}
         <div className="pt-2 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)]">

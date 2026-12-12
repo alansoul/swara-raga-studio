@@ -1,4 +1,5 @@
 import type { MoodTag, PraharWindow, RagaDefinition, SwaraCode, SwaraInfo, ThaatName } from '../types/raga'
+import { EXTRA_RAGAS } from './extraRagas'
 
 export const WESTERN_ROOTS = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const
 
@@ -77,7 +78,7 @@ export function getCurrentPrahar(date = new Date()): PraharWindow {
   return 'midnight'
 }
 
-export const RAGAS: RagaDefinition[] = [
+export const CORE_RAGAS: RagaDefinition[] = [
   {
     id: 'yaman',
     name: 'Raag Yaman',
@@ -684,3 +685,14 @@ export const RAGAS: RagaDefinition[] = [
     accent: '#8D3B56',
   },
 ]
+
+const seenRagaIds = new Set(CORE_RAGAS.map((r) => r.id))
+const uniqueExtra = EXTRA_RAGAS.filter((r) => {
+  if (seenRagaIds.has(r.id)) return false
+  seenRagaIds.add(r.id)
+  return true
+})
+
+// Export 100 curated common Hindustani & Carnatic-crossover Ragas (21 core + 79 classics)
+export const RAGAS: RagaDefinition[] = [...CORE_RAGAS, ...uniqueExtra].slice(0, 100)
+

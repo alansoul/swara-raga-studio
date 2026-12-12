@@ -9,8 +9,10 @@ import {
   ListMusic,
   Mic,
   MicOff,
+  Play,
   Sparkles,
   Upload,
+  Volume2,
 } from 'lucide-react'
 import {
   extractDetailedNoteReport,
@@ -20,9 +22,10 @@ import {
   type TimedPitchFrame,
 } from '../audio/ragaClassifier'
 import { swaraAudio, type PitchObservation } from '../audio/swaraAudioEngine'
-import { RAGAS, SWARA_TABLE, WESTERN_ROOTS } from '../data/ragas'
+import { RAGAS, SWARA_CODE_TO_SEMITONE, SWARA_TABLE, WESTERN_ROOTS } from '../data/ragas'
 import type { RagaDefinition, SwaraCode } from '../types/raga'
 import { variantBadgeStyle, variantLabel } from '../data/swaraUtils'
+import { LiveWaveformCanvas } from './LiveWaveformCanvas'
 import { SwaraGlyph, SwaraNotationLegend } from './SwaraNotation'
 
 interface IdentifyViewProps {
@@ -112,8 +115,12 @@ export function IdentifyView({
   const [capturedFrames, setCapturedFrames] = useState<TimedPitchFrame[]>([])
   const [showRunners, setShowRunners] = useState<boolean>(false)
   const [showAllSegments, setShowAllSegments] = useState<boolean>(false)
+  const [showAllPhrases, setShowAllPhrases] = useState<boolean>(false)
+  const [playbackSec, setPlaybackSec] = useState<number>(-1)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const audioElRef = useRef<HTMLAudioElement | null>(null)
+  const phraseTimersRef = useRef<number[]>([])
   const sessionStartRef = useRef<number>(0)
   const tonicModeRef = useRef(tonicMode)
 
@@ -123,6 +130,7 @@ export function IdentifyView({
 
   useEffect(() => {
     return () => {
+      phraseTimersRef.current.forEach((id) => window.clearTimeout(id))
       swaraAudio.stopListening()
       if (fileAudioUrl && fileAudioUrl.startsWith('blob:')) {
         URL.revokeObjectURL(fileAudioUrl)
@@ -163,9 +171,13 @@ export function IdentifyView({
   }
 
   const resetSessionData = () => {
+    phraseTimersRef.current.forEach((id) => window.clearTimeout(id))
+    phraseTimersRef.current = []
     setCapturedFrames([])
     setShowRunners(false)
     setShowAllSegments(false)
+    setShowAllPhrases(false)
+    setPlaybackSec(-1)
     setFileDurationSec(0)
     setHopSec(0.08)
     sessionStartRef.current = performance.now()
@@ -214,9 +226,14 @@ export function IdentifyView({
       setHopSec(usedHop)
       setCapturedFrames(frames)
     } catch (err) {
+      setListenMode('idle')
+      setFileProgress(0)
+      setFileAudioUrl(null)
+      setFileName(null)
+      setActiveTrack(null)
       setErrorMsg(
         err instanceof Error
-          ? `Could not analyze ${track.title}: ${err.message}`
+          ? `Could not analyze ${track.title}: ${err.message}. Check that the server is running or upload an audio file directly.`
           : `Could not analyze ${track.title}.`,
       )
     }
@@ -242,9 +259,7 @@ export function IdentifyView({
     setFileName(file.name)
     setFileProgress(4)
     setListenMode('file')
-    setCapturedFrames([])
-    setShowRunners(false)
-    setShowAllSegments(false)
+    resetSessionData()
 
     try {
       const { frames, durationSec, hopSec: usedHop } = await swaraAudio.analyzeAudioFile(file, (pct) =>
@@ -259,6 +274,8 @@ export function IdentifyView({
       }
       setCapturedFrames(frames)
     } catch (err) {
+      setListenMode('idle')
+      setFileProgress(0)
       setErrorMsg(
         err instanceof Error
           ? `Could not decode audio: ${err.message}. Please upload a valid MP3, WAV, M4A, OGG, or FLAC track.`
@@ -284,6 +301,82 @@ export function IdentifyView({
     : detailedReport.segments.slice(0, 24)
 
   const expectedTrackRaga = activeTrack ? RAGAS.find((r) => r.id === activeTrack.ragaId) : null
+
+  const learnablePhrases = useMemo(() => {
+    const sustained = detailedReport.segments.filter((s) => s.durationSec >= 0.14)
+    const source = sustained.length >= 6 ? sustained : detailedReport.segments
+    const compacted: typeof source = []
+    for (const seg of source) {
+      const prev = compacted[compacted.length - 1]
+      if (!prev || prev.code !== seg.code || prev.midi !== seg.midi) {
+        compacted.push(seg)
+      }
+    }
+    const phrases: Array<{
+      index: number
+      startSec: number
+      endSec: number
+      notes: typeof compacted
+    }> = []
+    for (let i = 0; i < compacted.length && phrases.length < 18; i += 6) {
+      const slice = compacted.slice(i, i + 6)
+      if (slice.length >= 2) {
+        phrases.push({
+          index: phrases.length + 1,
+          startSec: slice[0].startSec,
+          endSec: slice[slice.length - 1].endSec,
+          notes: slice,
+        })
+      }
+    }
+    return phrases
+  }, [detailedReport.segments])
+
+  const getOctaveInfo = (midi: number): { label: 'Low' | 'Mid' | 'High'; glyphOctave: 'mandra' | 'madhya' | 'taar'; offset: number } => {
+    const diff = midi - (60 + analysis.tonicSemitone)
+    if (diff < 0) return { label: 'Low', glyphOctave: 'mandra', offset: Math.max(-1, Math.floor(diff / 12)) }
+    if (diff >= 12) return { label: 'High', glyphOctave: 'taar', offset: Math.min(1, Math.floor(diff / 12)) }
+    return { label: 'Mid', glyphOctave: 'madhya', offset: 0 }
+  }
+
+  const playNoteSequenceSlowly = (notes: Array<{ code: SwaraCode; offset?: number }>, stepMs = 340) => {
+    phraseTimersRef.current.forEach((id) => window.clearTimeout(id))
+    phraseTimersRef.current = []
+    notes.forEach((n, idx) => {
+      const id = window.setTimeout(() => {
+        swaraAudio.playSwara(n.code, analysis.tonicSemitone, n.offset ?? 0, 0.38)
+      }, idx * stepMs)
+      phraseTimersRef.current.push(id)
+    })
+  }
+
+  const seekAudioTo = (sec: number) => {
+    const el = audioElRef.current
+    if (!el) return
+    el.currentTime = Math.max(0, sec)
+    void el.play().catch(() => {})
+  }
+
+  const activeSegmentId = useMemo(() => {
+    if (playbackSec < 0) return null
+    const found = detailedReport.segments.find(
+      (s) => playbackSec >= s.startSec && playbackSec <= s.endSec + 0.08,
+    )
+    return found?.id ?? null
+  }, [detailedReport.segments, playbackSec])
+
+  const coreScaleSwaras = useMemo(() => {
+    const present = detailedReport.swaraStats
+      .filter((st) => st.percentage >= 2)
+      .map((st) => ({
+        code: st.code,
+        semi: SWARA_CODE_TO_SEMITONE[st.code],
+      }))
+      .sort((a, b) => a.semi - b.semi)
+    return present.length > 0 ? present : [{ code: 'S' as SwaraCode, semi: 0 }]
+  }, [detailedReport.swaraStats])
+
+  const displayedPhrases = showAllPhrases ? learnablePhrases : learnablePhrases.slice(0, 6)
 
   return (
     <div className="space-y-6">
@@ -446,7 +539,16 @@ export function IdentifyView({
                 )}
 
                 {fileAudioUrl && (
-                  <audio controls autoPlay src={fileAudioUrl} className="w-full h-8 mt-1" />
+                  <audio
+                    ref={audioElRef}
+                    controls
+                    autoPlay
+                    src={fileAudioUrl}
+                    onPlay={(e) => swaraAudio.attachAudioElementVisualizer(e.currentTarget)}
+                    onTimeUpdate={(e) => setPlaybackSec(e.currentTarget.currentTime)}
+                    onEnded={() => setPlaybackSec(-1)}
+                    className="w-full h-8 mt-1"
+                  />
                 )}
 
                 <button
@@ -476,6 +578,14 @@ export function IdentifyView({
               </div>
             )}
           </div>
+        </div>
+
+        {/* Real-Time Audio Waveform & Harmonic Spectrum */}
+        <div className="mt-4">
+          <LiveWaveformCanvas
+            getAnalyser={() => swaraAudio.getOutputAnalyser()}
+            label="Live Audio Waveform (Mic · Uploaded Song · Raga Playback)"
+          />
         </div>
 
         {/* Real Classical Raga Recordings Library (Downloaded Real Audio) */}
@@ -682,6 +792,180 @@ export function IdentifyView({
         </div>
       )}
 
+      {/* Beginner-Friendly Interactive Scale & Play-Along Sargam Learning Sheet */}
+      {detailedReport.segments.length > 0 && (
+        <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-mono-tech uppercase tracking-wider text-[var(--accent)]">
+                <Sparkles className="h-3 w-3" /> Interactive Note &amp; Sargam Guide (Click Any Key or Note to Hear)
+              </span>
+              <h3 className="text-lg font-semibold text-[var(--ink)] mt-0.5">
+                How to Play This Song — Notes Mapped to Keys ({WESTERN_ROOTS[analysis.tonicSemitone]} = Sa)
+              </h3>
+              <p className="text-xs text-[var(--ink-muted)] mt-0.5">
+                Highlighted keys show the exact Swaras &amp; Western keys used. Lower dots denote Mandra (low octave); upper dots denote Taar (high octave).
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                playNoteSequenceSlowly([
+                  ...coreScaleSwaras.map((s) => ({ code: s.code, offset: 0 })),
+                  { code: 'S', offset: 1 },
+                ])
+              }
+              className="inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-white hover:opacity-95 transition cursor-pointer shrink-0"
+            >
+              <Play className="h-3.5 w-3.5" />
+              Hear Song Scale ({coreScaleSwaras.length} Swaras)
+            </button>
+          </div>
+
+          {/* 12-Key Visual Swara -> Western Key Cheat Sheet */}
+          <div className="grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-12 gap-1.5">
+            {SWARA_TABLE.map((sw, semi) => {
+              const stat = detailedReport.swaraStats.find((s) => s.code === sw.code)
+              const pct = stat?.percentage ?? 0
+              const isCore = pct >= 2
+              const isTrace = pct > 0 && pct < 2
+              const westernKey = WESTERN_ROOTS[(analysis.tonicSemitone + semi) % 12]
+              const isVadi = dominantMatch?.raga.vadi === sw.code
+              const isSamvadi = dominantMatch?.raga.samvadi === sw.code
+
+              return (
+                <button
+                  key={sw.code}
+                  type="button"
+                  onClick={() => swaraAudio.playSwara(sw.code, analysis.tonicSemitone, 0, 0.5)}
+                  className={`rounded-2xl border p-2 text-center transition cursor-pointer flex flex-col items-center justify-between gap-1 ${
+                    isCore
+                      ? `${variantBadgeStyle(sw.variant)} shadow-sm hover:scale-[1.03]`
+                      : isTrace
+                        ? 'border-[var(--border)] bg-[var(--surface-soft)]/70 opacity-80 hover:border-[var(--accent)]'
+                        : 'border-[var(--border)]/50 bg-[var(--surface-soft)]/25 opacity-45 hover:opacity-80'
+                  }`}
+                >
+                  <div className="flex items-center justify-between w-full text-[9px] font-mono-tech">
+                    <span className="font-bold">{westernKey}</span>
+                    <span>{pct > 0 ? `${pct}%` : '—'}</span>
+                  </div>
+                  <div className="text-sm font-semibold py-0.5">
+                    <SwaraGlyph code={sw.code} showFullWord />
+                  </div>
+                  <span className="text-[9px] font-mono-tech uppercase truncate max-w-full">
+                    {isVadi ? 'Vadi' : isSamvadi ? 'Samvadi' : isCore ? variantLabel(sw.variant) : 'Skipped'}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+
+          {/* Bite-Sized Sargam Practice Phrases */}
+          {learnablePhrases.length > 0 && (
+            <div className="pt-4 border-t border-[var(--border)] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-[10px] font-mono-tech uppercase tracking-wider text-[var(--accent)]">
+                    Step-by-Step Sargam Notation
+                  </span>
+                  <h4 className="text-sm font-semibold text-[var(--ink)]">
+                    Play-Along Phrases ({learnablePhrases.length} patterns extracted from song)
+                  </h4>
+                </div>
+                {learnablePhrases.length > 6 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllPhrases((s) => !s)}
+                    className="rounded-full border border-[var(--border)] bg-[var(--surface-soft)] px-3 py-1 text-[11px] font-mono-tech text-[var(--ink)] hover:border-[var(--accent)] cursor-pointer"
+                  >
+                    {showAllPhrases ? 'Show First 6 Phrases' : `Show All ${learnablePhrases.length} Phrases`}
+                  </button>
+                )}
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-2">
+                {displayedPhrases.map((phrase) => {
+                  const isPlayingPhrase =
+                    playbackSec >= phrase.startSec && playbackSec <= phrase.endSec + 0.15
+                  return (
+                    <div
+                      key={phrase.index}
+                      className={`rounded-2xl border p-3.5 space-y-2.5 transition ${
+                        isPlayingPhrase
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]/50'
+                          : 'border-[var(--border)] bg-[var(--surface-soft)]/45'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-mono-tech font-semibold text-[var(--ink)]">
+                          Phrase {phrase.index} · {formatTimestamp(phrase.startSec)}–{formatTimestamp(phrase.endSec)}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              playNoteSequenceSlowly(
+                                phrase.notes.map((n) => ({
+                                  code: n.code,
+                                  offset: getOctaveInfo(n.midi).offset,
+                                })),
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[10px] font-medium text-[var(--ink)] hover:border-[var(--accent)] cursor-pointer"
+                          >
+                            <Volume2 className="h-3 w-3 text-[var(--accent)]" /> Play Slow
+                          </button>
+                          {fileAudioUrl && (
+                            <button
+                              type="button"
+                              onClick={() => seekAudioTo(phrase.startSec)}
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[10px] font-medium text-[var(--ink)] hover:border-[var(--accent)] cursor-pointer"
+                            >
+                              <Play className="h-2.5 w-2.5 text-[var(--accent)]" /> Jump
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {phrase.notes.map((note) => {
+                          const oct = getOctaveInfo(note.midi)
+                          const isCurrent = note.id === activeSegmentId
+                          return (
+                            <button
+                              key={note.id}
+                              type="button"
+                              onClick={() =>
+                                swaraAudio.playSwara(note.code, analysis.tonicSemitone, oct.offset, 0.45)
+                              }
+                              title={`${note.swaraName} (${note.westernNote}, ${note.frequencyHz.toFixed(0)} Hz)`}
+                              className={`min-w-[2.9rem] rounded-xl border px-2 py-1 text-center transition cursor-pointer ${
+                                isCurrent
+                                  ? 'ring-2 ring-[var(--accent)] scale-105 ' + variantBadgeStyle(note.variant)
+                                  : variantBadgeStyle(note.variant) + ' hover:scale-105'
+                              }`}
+                            >
+                              <span className="block text-xs font-bold leading-tight">
+                                <SwaraGlyph code={note.code} octave={oct.glyphOctave} />
+                              </span>
+                              <span className="block text-[9px] font-mono-tech opacity-80 leading-tight mt-0.5">
+                                {note.westernNote}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Detailed Notes Used in Audio File / Performance */}
       {detailedReport.segments.length > 0 && (
         <div className="grid gap-5 lg:grid-cols-[1fr_1.3fr]">
@@ -690,7 +974,7 @@ export function IdentifyView({
             <div className="flex items-center justify-between">
               <div>
                 <span className="text-[10px] font-mono-tech uppercase tracking-wider text-[var(--accent)]">
-                  Swara Breakdown
+                  Swara Breakdown · Tap Any Row to Hear
                 </span>
                 <h3 className="text-base font-semibold text-[var(--ink)]">
                   Notes Used in Audio ({detailedReport.swaraStats.length} Swaras)
@@ -700,34 +984,56 @@ export function IdentifyView({
             </div>
 
             <div className="space-y-2">
-              {detailedReport.swaraStats.map((st) => (
-                <button
-                  key={st.code}
-                  type="button"
-                  onClick={() => swaraAudio.playSwara(st.code, analysis.tonicSemitone, 0, 0.55)}
-                  className="w-full rounded-2xl border border-[var(--border)] bg-[var(--surface-soft)]/50 p-2.5 flex items-center justify-between gap-3 text-left hover:border-[var(--accent)] transition cursor-pointer"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <span
-                      className={`h-8 min-w-8 rounded-lg border px-2 flex items-center justify-center text-xs ${variantBadgeStyle(st.variant)}`}
-                    >
-                      <SwaraGlyph code={st.code} showFullWord />
-                    </span>
-                    <div>
-                      <p className="text-xs font-semibold text-[var(--ink)]">{st.name}</p>
-                      <p className="text-[10px] font-mono-tech text-[var(--ink-muted)]">
-                        {variantLabel(st.variant)} · ~{st.avgFreqHz.toFixed(1)} Hz
-                      </p>
+              {detailedReport.swaraStats.map((st) => {
+                const westernKey = WESTERN_ROOTS[(analysis.tonicSemitone + SWARA_CODE_TO_SEMITONE[st.code]) % 12]
+                const isCore = st.percentage >= 2
+                return (
+                  <button
+                    key={st.code}
+                    type="button"
+                    onClick={() => swaraAudio.playSwara(st.code, analysis.tonicSemitone, 0, 0.55)}
+                    className="w-full rounded-2xl border border-[var(--border)] bg-[var(--surface-soft)]/50 p-2.5 text-left hover:border-[var(--accent)] transition cursor-pointer space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className={`h-8 min-w-8 rounded-lg border px-2 flex items-center justify-center text-xs ${variantBadgeStyle(st.variant)}`}
+                        >
+                          <SwaraGlyph code={st.code} showFullWord />
+                        </span>
+                        <div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="text-xs font-semibold text-[var(--ink)]">{st.name}</p>
+                            <span className="rounded-md bg-[var(--surface)] border border-[var(--border)] px-1.5 py-0.2 text-[9px] font-mono-tech text-[var(--ink)]">
+                              Key {westernKey}
+                            </span>
+                            {!isCore && (
+                              <span className="text-[9px] font-mono-tech text-[var(--ink-muted)]">
+                                Ornament
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[10px] font-mono-tech text-[var(--ink-muted)]">
+                            {variantLabel(st.variant)} · ~{st.avgFreqHz.toFixed(1)} Hz · Click to play
+                          </p>
+                        </div>
+                      </div>
+                      <div className="text-right font-mono-tech shrink-0">
+                        <span className="text-xs font-bold text-[var(--ink)]">{st.percentage}%</span>
+                        <span className="block text-[10px] text-[var(--ink-muted)]">
+                          {st.totalSec.toFixed(1)}s
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                  <div className="text-right font-mono-tech">
-                    <span className="text-xs font-bold text-[var(--ink)]">{st.percentage}%</span>
-                    <span className="block text-[10px] text-[var(--ink-muted)]">
-                      {st.totalSec.toFixed(1)}s
-                    </span>
-                  </div>
-                </button>
-              ))}
+                    <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--surface)]">
+                      <div
+                        style={{ width: `${Math.max(2, Math.min(100, st.percentage))}%` }}
+                        className="h-full rounded-full bg-[var(--accent)]/80"
+                      />
+                    </div>
+                  </button>
+                )
+              })}
             </div>
           </div>
 
@@ -736,7 +1042,7 @@ export function IdentifyView({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <span className="inline-flex items-center gap-1 text-[10px] font-mono-tech uppercase tracking-wider text-[var(--accent)]">
-                  <Clock className="h-3 w-3" /> Timestamped Note Timeline
+                  <Clock className="h-3 w-3" /> Timestamped Note Timeline · Highlights Live During Playback
                 </span>
                 <h3 className="text-base font-semibold text-[var(--ink)]">
                   Detailed Extracted Notes ({detailedReport.segments.length} events)
@@ -754,32 +1060,65 @@ export function IdentifyView({
               )}
             </div>
 
-            <div className="max-h-80 overflow-y-auto space-y-1.5 pr-1">
-              {displayedSegments.map((seg) => (
-                <button
-                  key={seg.id}
-                  type="button"
-                  onClick={() => swaraAudio.playSwara(seg.code, analysis.tonicSemitone, 0, 0.45)}
-                  className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-soft)]/40 px-3 py-2 flex items-center justify-between gap-2 text-left hover:border-[var(--accent)] transition cursor-pointer"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <span className="text-[11px] font-mono-tech text-[var(--ink-muted)] w-24 shrink-0">
-                      {formatTimestamp(seg.startSec)}–{formatTimestamp(seg.endSec)}
-                    </span>
-                    <span
-                      className={`h-7 min-w-7 rounded-md border px-1.5 flex items-center justify-center text-xs ${variantBadgeStyle(seg.variant)}`}
-                    >
-                      <SwaraGlyph code={seg.code} showFullWord />
-                    </span>
-                    <span className="text-xs font-medium text-[var(--ink)]">{seg.swaraName}</span>
-                  </div>
+            <div className="max-h-96 overflow-y-auto space-y-1.5 pr-1">
+              {displayedSegments.map((seg) => {
+                const oct = getOctaveInfo(seg.midi)
+                const isActive = seg.id === activeSegmentId
+                return (
+                  <div
+                    key={seg.id}
+                    className={`w-full rounded-xl border px-3 py-2 flex items-center justify-between gap-2 transition ${
+                      isActive
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                        : 'border-[var(--border)] bg-[var(--surface-soft)]/40 hover:border-[var(--accent)]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => seekAudioTo(seg.startSec)}
+                        title="Jump to this timestamp in audio"
+                        className="text-[11px] font-mono-tech text-[var(--ink-muted)] hover:text-[var(--accent)] w-24 shrink-0 text-left cursor-pointer underline-offset-2 hover:underline"
+                      >
+                        {formatTimestamp(seg.startSec)}–{formatTimestamp(seg.endSec)}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          swaraAudio.playSwara(seg.code, analysis.tonicSemitone, oct.offset, 0.45)
+                        }
+                        className="flex items-center gap-2 min-w-0 cursor-pointer text-left"
+                      >
+                        <span
+                          className={`h-7 min-w-7 rounded-md border px-1.5 flex items-center justify-center text-xs ${variantBadgeStyle(seg.variant)}`}
+                        >
+                          <SwaraGlyph code={seg.code} octave={oct.glyphOctave} showFullWord />
+                        </span>
+                        <span className="text-xs font-medium text-[var(--ink)] truncate">
+                          {seg.swaraName}
+                        </span>
+                      </button>
+                    </div>
 
-                  <div className="flex items-center gap-3 font-mono-tech text-[11px] text-[var(--ink-muted)] shrink-0">
-                    <span>{seg.westernNote}</span>
-                    <span>{seg.frequencyHz.toFixed(0)} Hz</span>
+                    <div className="flex items-center gap-2 font-mono-tech text-[11px] text-[var(--ink-muted)] shrink-0">
+                      <span className="rounded bg-[var(--surface)] px-1.5 py-0.5 text-[10px] border border-[var(--border)]">
+                        {oct.label} · {seg.westernNote}
+                      </span>
+                      <span className="hidden sm:inline">{seg.frequencyHz.toFixed(0)} Hz</span>
+                      <button
+                        type="button"
+                        aria-label={`Play ${seg.swaraName}`}
+                        onClick={() =>
+                          swaraAudio.playSwara(seg.code, analysis.tonicSemitone, oct.offset, 0.45)
+                        }
+                        className="rounded-full p-1 text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer"
+                      >
+                        <Volume2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
-                </button>
-              ))}
+                )
+              })}
             </div>
           </div>
         </div>
