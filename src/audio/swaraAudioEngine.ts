@@ -1,5 +1,10 @@
 import type { RagaDefinition, SwaraCode } from '../types/raga'
-import { frequencyToNearestMidi, midiToSwara, swaraToFrequency } from './ragaClassifier'
+import {
+  frequencyToNearestMidi,
+  midiToSwara,
+  swaraToFrequency,
+  type TimedPitchFrame,
+} from './ragaClassifier'
 
 export interface PitchObservation {
   frequency: number | null
@@ -7,10 +12,14 @@ export interface PitchObservation {
   confidence: number
 }
 
+/**
+ * Enhanced YIN fundamental frequency estimator with octave-error resistance
+ * tuned for singing vocals, classical instruments, and mixed audio (72 Hz - 1150 Hz).
+ */
 export function detectPitchYIN(
   buffer: Float32Array,
   sampleRate: number,
-  rmsThreshold = 0.014,
+  rmsThreshold = 0.012,
 ): PitchObservation {
   const n = buffer.length
   let sumSq = 0
@@ -46,7 +55,7 @@ export function detectPitchYIN(
 
   let tauEst = -1
   for (let tau = minLag; tau <= maxLag; tau++) {
-    if (cmndf[tau] < 0.17) {
+    if (cmndf[tau] < 0.18) {
       while (tau + 1 <= maxLag && cmndf[tau + 1] < cmndf[tau]) {
         tau++
       }
@@ -64,7 +73,7 @@ export function detectPitchYIN(
         minTau = tau
       }
     }
-    if (minVal < 0.28 && minTau !== -1) {
+    if (minVal < 0.3 && minTau !== -1) {
       tauEst = minTau
     }
   }
@@ -104,6 +113,7 @@ export class SwaraAudioEngine {
 
   private tanpuraNodes: { stop: () => void } | null = null
   private demoNodes: { stop: () => void } | null = null
+  private ambientNodes: { stop: () => void; setVolume: (v: number) => void } | null = null
   private sequenceTimerIds: number[] = []
 
   public ensureContext(): AudioContext {
@@ -117,44 +127,90 @@ export class SwaraAudioEngine {
     return this.ctx
   }
 
+  public async analyzeAudioUrl(
+    url: string,
+    onProgress?: (pct: number) => void,
+  ): Promise<{ frames: TimedPitchFrame[]; durationSec: number; hopSec: number }> {
+    const res = await fetch(url)
+    if (!res.ok) throw new Error(`Failed to load audio track (${res.status})`)
+    const arrayBuffer = await res.arrayBuffer()
+    return this.analyzeArrayBuffer(arrayBuffer, onProgress)
+  }
+
   public async analyzeAudioFile(
     file: File,
     onProgress?: (pct: number) => void,
-  ): Promise<{ midiEvents: Array<{ midi: number; weight: number }>; durationSec: number }> {
-    const ctx = this.ensureContext()
+  ): Promise<{ frames: TimedPitchFrame[]; durationSec: number; hopSec: number }> {
     const arrayBuffer = await file.arrayBuffer()
+    return this.analyzeArrayBuffer(arrayBuffer, onProgress)
+  }
+
+  private async analyzeArrayBuffer(
+    arrayBuffer: ArrayBuffer,
+    onProgress?: (pct: number) => void,
+  ): Promise<{ frames: TimedPitchFrame[]; durationSec: number; hopSec: number }> {
+    const ctx = this.ensureContext()
     const audioBuffer = await ctx.decodeAudioData(arrayBuffer)
-    const channelData = audioBuffer.getChannelData(0)
+
     const sampleRate = audioBuffer.sampleRate
+    const numChannels = audioBuffer.numberOfChannels
+    const length = audioBuffer.length
 
-    // Analyze up to first 90 seconds in ~90ms hops
-    const maxSamples = Math.min(channelData.length, Math.floor(sampleRate * 90))
+    // Mix all channels to mono & peak-normalize so quiet files analyze reliably
+    const mono = new Float32Array(length)
+    for (let ch = 0; ch < numChannels; ch++) {
+      const chData = audioBuffer.getChannelData(ch)
+      for (let i = 0; i < length; i++) {
+        mono[i] += chData[i] / numChannels
+      }
+    }
+
+    let maxPeak = 0
+    for (let i = 0; i < length; i++) {
+      const abs = Math.abs(mono[i])
+      if (abs > maxPeak) maxPeak = abs
+    }
+    if (maxPeak > 0.0001) {
+      const gain = 0.85 / maxPeak
+      for (let i = 0; i < length; i++) {
+        mono[i] *= gain
+      }
+    }
+
     const winSize = 2048
-    const hopSize = Math.floor(sampleRate * 0.09)
-    const events: Array<{ midi: number; weight: number }> = []
+    // Adaptive hop so even long 5-min tracks stay snappy (~1600 windows max)
+    const targetMaxSteps = 1400
+    const defaultHopSec = 0.08
+    const hopSec = Math.max(defaultHopSec, audioBuffer.duration / targetMaxSteps)
+    const hopSize = Math.max(512, Math.floor(sampleRate * hopSec))
 
-    const totalSteps = Math.max(1, Math.floor((maxSamples - winSize) / hopSize))
+    const frames: TimedPitchFrame[] = []
+    const totalSteps = Math.max(1, Math.floor((length - winSize) / hopSize))
+
     for (let step = 0; step < totalSteps; step++) {
       const offset = step * hopSize
-      const slice = channelData.subarray(offset, offset + winSize)
-      const obs = detectPitchYIN(slice, sampleRate, 0.01)
-      if (obs.frequency && obs.confidence > 0.72) {
+      const slice = mono.subarray(offset, offset + winSize)
+      const obs = detectPitchYIN(slice, sampleRate, 0.008)
+      if (obs.frequency && obs.confidence > 0.64) {
         const { midi } = frequencyToNearestMidi(obs.frequency)
-        events.push({ midi, weight: obs.confidence })
+        frames.push({
+          timeSec: offset / sampleRate,
+          midi,
+          frequency: obs.frequency,
+          confidence: obs.confidence,
+        })
       }
-      if (step % 24 === 0) {
-        onProgress?.(Math.round((step / totalSteps) * 100))
-        // Yield briefly to keep UI responsive
+      if (step % 28 === 0) {
+        onProgress?.(Math.min(99, Math.round((step / totalSteps) * 100)))
         await new Promise((r) => setTimeout(r, 0))
       }
     }
+
     onProgress?.(100)
-    return { midiEvents: events, durationSec: audioBuffer.duration }
+    return { frames, durationSec: audioBuffer.duration, hopSec }
   }
 
-  public async startMicListening(
-    onObservation: (obs: PitchObservation) => void,
-  ): Promise<void> {
+  public async startMicListening(onObservation: (obs: PitchObservation) => void): Promise<void> {
     this.stopListening()
     const ctx = this.ensureContext()
     const stream = await navigator.mediaDevices.getUserMedia({
@@ -172,6 +228,11 @@ export class SwaraAudioEngine {
     this.runLoop(onObservation)
   }
 
+  /**
+   * Rich Classical Raga Background Performance:
+   * Combines Tanpura drone + soft Tabla rhythmic pulse + Bansuri/Sitar lead melody
+   * routing the lead cleanly into AnalyserNode for live Swara & Raga detection.
+   */
   public startDemoRagaListener(
     raga: RagaDefinition,
     tonicSemitone: number,
@@ -179,59 +240,99 @@ export class SwaraAudioEngine {
   ): void {
     this.stopListening()
     const ctx = this.ensureContext()
+    const now = ctx.currentTime
 
     this.analyser = ctx.createAnalyser()
     this.analyser.fftSize = 2048
     this.analyser.smoothingTimeConstant = 0
     this.buffer = new Float32Array(2048)
 
-    // Warm Bansuri/Flute phrase generator singing the Raga's Pakad + Aaroh + Avroh
-    const phrase: SwaraCode[] = [
-      ...raga.pakad,
-      ...raga.aaroh,
-      ...raga.avroh,
-    ]
+    const masterOut = ctx.createGain()
+    masterOut.gain.value = 0.34
+    masterOut.connect(ctx.destination)
 
-    const osc = ctx.createOscillator()
-    const osc2 = ctx.createOscillator()
-    osc.type = 'sine'
-    osc2.type = 'triangle'
+    // 1. Background Tanpura Drone (Sa - Pa - Sa)
+    const droneGain = ctx.createGain()
+    droneGain.gain.value = 0.16
+    const droneFilter = ctx.createBiquadFilter()
+    droneFilter.type = 'lowpass'
+    droneFilter.frequency.value = 950
+    droneFilter.connect(droneGain)
+    droneGain.connect(masterOut)
+
+    const droneOscs = [
+      swaraToFrequency('P', tonicSemitone, -1),
+      swaraToFrequency('S', tonicSemitone, 0),
+      swaraToFrequency('S', tonicSemitone, -1),
+    ].map((f) => {
+      const o = ctx.createOscillator()
+      o.type = 'sawtooth'
+      o.frequency.setValueAtTime(f, now)
+      o.connect(droneFilter)
+      o.start(now)
+      return o
+    })
+
+    // 2. Expressive Bansuri + Sitar Lead (fed into Analyser + Speakers)
+    const leadOsc1 = ctx.createOscillator()
+    const leadOsc2 = ctx.createOscillator()
+    leadOsc1.type = 'sine'
+    leadOsc2.type = 'triangle'
+
+    const vib = ctx.createOscillator()
+    const vibGain = ctx.createGain()
+    vib.frequency.value = 5.2
+    vibGain.gain.value = 10
+    vib.connect(vibGain)
+    vibGain.connect(leadOsc1.detune)
 
     const g1 = ctx.createGain()
     const g2 = ctx.createGain()
     g1.gain.value = 0.72
-    g2.gain.value = 0.22
+    g2.gain.value = 0.25
 
-    const filter = ctx.createBiquadFilter()
-    filter.type = 'lowpass'
-    filter.frequency.value = 2100
+    const leadFilter = ctx.createBiquadFilter()
+    leadFilter.type = 'lowpass'
+    leadFilter.frequency.value = 2600
 
-    const amp = ctx.createGain()
-    amp.gain.value = 0
+    const leadAmp = ctx.createGain()
+    leadAmp.gain.value = 0
 
-    const out = ctx.createGain()
-    out.gain.value = 0.25
+    leadOsc1.connect(g1)
+    leadOsc2.connect(g2)
+    g1.connect(leadFilter)
+    g2.connect(leadFilter)
+    leadFilter.connect(leadAmp)
+    leadAmp.connect(this.analyser)
+    leadAmp.connect(masterOut)
 
-    osc.connect(g1)
-    osc2.connect(g2)
-    g1.connect(filter)
-    g2.connect(filter)
-    filter.connect(amp)
-    amp.connect(this.analyser)
-    amp.connect(out)
-    out.connect(ctx.destination)
+    leadOsc1.start(now)
+    leadOsc2.start(now)
+    vib.start(now)
 
-    osc.start()
-    osc2.start()
-
+    const phrase: SwaraCode[] = [...raga.pakad, ...raga.aaroh, ...raga.avroh]
     let idx = 0
     let timerId: number | null = null
     let cancelled = false
 
+    const triggerTablaTap = (isSam: boolean) => {
+      const t = ctx.currentTime
+      const tOsc = ctx.createOscillator()
+      const tGain = ctx.createGain()
+      tOsc.type = 'sine'
+      tOsc.frequency.setValueAtTime(isSam ? 145 : 220, t)
+      tOsc.frequency.exponentialRampToValueAtTime(isSam ? 68 : 110, t + 0.08)
+      tGain.gain.setValueAtTime(isSam ? 0.18 : 0.09, t)
+      tGain.gain.exponentialRampToValueAtTime(0.001, t + 0.16)
+      tOsc.connect(tGain)
+      tGain.connect(masterOut)
+      tOsc.start(t)
+      tOsc.stop(t + 0.18)
+    }
+
     const playNext = () => {
       if (cancelled) return
       const swara = phrase[idx % phrase.length]
-      // Upper octave Sa on last note of Aaroh / start of Avroh
       const isUpperSa =
         swara === 'S' &&
         idx > 2 &&
@@ -239,19 +340,23 @@ export class SwaraAudioEngine {
           phrase[(idx - 1) % phrase.length] === 'D' ||
           phrase[(idx - 1) % phrase.length] === 'n')
       const freq = swaraToFrequency(swara, tonicSemitone, isUpperSa ? 1 : 0)
-      const now = ctx.currentTime
+      const t = ctx.currentTime
 
-      osc.frequency.setTargetAtTime(freq, now, 0.035)
-      osc2.frequency.setTargetAtTime(freq * 2, now, 0.035)
+      leadOsc1.frequency.setTargetAtTime(freq, t, 0.04)
+      leadOsc2.frequency.setTargetAtTime(freq * 2, t, 0.04)
 
-      amp.gain.cancelScheduledValues(now)
-      amp.gain.setValueAtTime(0.05, now)
-      amp.gain.linearRampToValueAtTime(0.45, now + 0.06)
-      amp.gain.setValueAtTime(0.38, now + 0.34)
-      amp.gain.linearRampToValueAtTime(0.08, now + 0.44)
+      leadAmp.gain.cancelScheduledValues(t)
+      leadAmp.gain.setValueAtTime(0.06, t)
+      leadAmp.gain.linearRampToValueAtTime(0.46, t + 0.06)
+      leadAmp.gain.setValueAtTime(0.38, t + 0.36)
+      leadAmp.gain.linearRampToValueAtTime(0.08, t + 0.46)
+
+      if (idx % 2 === 0) {
+        triggerTablaTap(idx % 4 === 0)
+      }
 
       idx++
-      timerId = window.setTimeout(playNext, 450)
+      timerId = window.setTimeout(playNext, 470)
     }
 
     playNext()
@@ -261,10 +366,11 @@ export class SwaraAudioEngine {
         cancelled = true
         if (timerId !== null) clearTimeout(timerId)
         try {
-          osc.stop()
-          osc2.stop()
-          amp.disconnect()
-          out.disconnect()
+          droneOscs.forEach((o) => o.stop())
+          leadOsc1.stop()
+          leadOsc2.stop()
+          vib.stop()
+          masterOut.disconnect()
         } catch {
           // ignore
         }
@@ -278,7 +384,7 @@ export class SwaraAudioEngine {
     const tick = () => {
       if (!this.analyser || !this.ctx) return
       this.analyser.getFloatTimeDomainData(this.buffer)
-      const obs = detectPitchYIN(this.buffer, this.ctx.sampleRate, 0.012)
+      const obs = detectPitchYIN(this.buffer, this.ctx.sampleRate, 0.011)
       onObservation(obs)
       this.rafId = requestAnimationFrame(tick)
     }
@@ -309,7 +415,6 @@ export class SwaraAudioEngine {
     this.analyser = null
   }
 
-  // Play single Swara (Bansuri / Sitar hybrid pluck-tone)
   public playSwara(code: SwaraCode, tonicSemitone: number, octaveOffset = 0, durSec = 0.55) {
     const ctx = this.ensureContext()
     const now = ctx.currentTime
@@ -388,7 +493,6 @@ export class SwaraAudioEngine {
 
     const ctx = this.ensureContext()
     const now = ctx.currentTime
-    // Sa (lower), Pa, Sa (mid)
     const freqs = [
       swaraToFrequency('P', tonicSemitone, -1),
       swaraToFrequency('S', tonicSemitone, 0),
@@ -431,6 +535,118 @@ export class SwaraAudioEngine {
         })
       },
     }
+  }
+
+  /**
+   * Persistent Ambient Classical Music Background Theme:
+   * Soft Tanpura drone + slow meditative Santoor/Bansuri phrases in the chosen Raga.
+   */
+  public toggleAmbientTheme(active: boolean, raga: RagaDefinition, tonicSemitone: number, volume = 0.22) {
+    if (this.ambientNodes) {
+      this.ambientNodes.stop()
+      this.ambientNodes = null
+    }
+    if (!active) return
+
+    const ctx = this.ensureContext()
+    const now = ctx.currentTime
+
+    const master = ctx.createGain()
+    master.gain.setValueAtTime(0.0001, now)
+    master.gain.linearRampToValueAtTime(volume, now + 0.8)
+    master.connect(ctx.destination)
+
+    // Warm Tanpura bed
+    const bedFilter = ctx.createBiquadFilter()
+    bedFilter.type = 'lowpass'
+    bedFilter.frequency.value = 780
+    const bedGain = ctx.createGain()
+    bedGain.gain.value = 0.22
+    bedFilter.connect(bedGain)
+    bedGain.connect(master)
+
+    const droneOscs = [
+      swaraToFrequency('P', tonicSemitone, -1),
+      swaraToFrequency('S', tonicSemitone, 0),
+      swaraToFrequency('S', tonicSemitone, -1),
+    ].map((f) => {
+      const o = ctx.createOscillator()
+      o.type = 'sawtooth'
+      o.frequency.setValueAtTime(f, now)
+      o.connect(bedFilter)
+      o.start(now)
+      return o
+    })
+
+    // Gentle plucked Santoor / Harp meditative motifs from Raga's Aaroh & Pakad
+    const motifPool: SwaraCode[] = [...raga.pakad, ...raga.aaroh]
+    let stepIdx = 0
+    let cancelled = false
+    let timerId: number | null = null
+
+    const pluckAmbientNote = () => {
+      if (cancelled) return
+      const code = motifPool[stepIdx % motifPool.length]
+      stepIdx++
+      const t = ctx.currentTime
+      const f = swaraToFrequency(code, tonicSemitone, stepIdx % 5 === 0 ? 1 : 0)
+
+      const o = ctx.createOscillator()
+      const o2 = ctx.createOscillator()
+      o.type = 'triangle'
+      o2.type = 'sine'
+      o.frequency.setValueAtTime(f, t)
+      o2.frequency.setValueAtTime(f * 2, t)
+
+      const lp = ctx.createBiquadFilter()
+      lp.type = 'lowpass'
+      lp.frequency.setValueAtTime(2400, t)
+      lp.frequency.exponentialRampToValueAtTime(520, t + 1.4)
+
+      const env = ctx.createGain()
+      env.gain.setValueAtTime(0.0001, t)
+      env.gain.linearRampToValueAtTime(0.28, t + 0.04)
+      env.gain.exponentialRampToValueAtTime(0.0006, t + 1.9)
+
+      o.connect(lp)
+      o2.connect(lp)
+      lp.connect(env)
+      env.connect(master)
+
+      o.start(t)
+      o2.start(t)
+      o.stop(t + 2.0)
+      o2.stop(t + 2.0)
+
+      timerId = window.setTimeout(pluckAmbientNote, 1150)
+    }
+
+    timerId = window.setTimeout(pluckAmbientNote, 250)
+
+    this.ambientNodes = {
+      setVolume: (v: number) => {
+        master.gain.setTargetAtTime(Math.max(0.01, Math.min(0.8, v)), ctx.currentTime, 0.08)
+      },
+      stop: () => {
+        cancelled = true
+        if (timerId !== null) clearTimeout(timerId)
+        const t = ctx.currentTime
+        master.gain.cancelScheduledValues(t)
+        master.gain.setValueAtTime(Math.max(0.0001, master.gain.value), t)
+        master.gain.exponentialRampToValueAtTime(0.0001, t + 0.4)
+        droneOscs.forEach((o) => {
+          try {
+            o.stop(t + 0.45)
+          } catch {
+            // ignore
+          }
+        })
+      },
+    }
+  }
+
+  public setAmbientThemeVolume(v: number) {
+    this.ambientNodes?.setVolume(v)
   }
 }
 

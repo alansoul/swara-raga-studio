@@ -1,13 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowRight, AudioLines, FileAudio, Mic, MicOff, Sparkles, Upload } from 'lucide-react'
 import {
+  ArrowRight,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Disc3,
+  FileAudio,
+  ListMusic,
+  Mic,
+  MicOff,
+  Sparkles,
+  Upload,
+} from 'lucide-react'
+import {
+  extractDetailedNoteReport,
   frequencyToNearestMidi,
   identifyRagasFromMidiEvents,
   midiToSwara,
+  type TimedPitchFrame,
 } from '../audio/ragaClassifier'
 import { swaraAudio, type PitchObservation } from '../audio/swaraAudioEngine'
 import { RAGAS, SWARA_TABLE, WESTERN_ROOTS } from '../data/ragas'
 import type { RagaDefinition, SwaraCode } from '../types/raga'
+import { variantBadgeStyle, variantLabel } from '../data/swaraUtils'
+import { SwaraGlyph, SwaraNotationLegend } from './SwaraNotation'
 
 interface IdentifyViewProps {
   tonicMode: number | 'auto'
@@ -15,17 +31,77 @@ interface IdentifyViewProps {
   onSelectRaga: (raga: RagaDefinition, detectedTonic: number) => void
 }
 
-const SAMPLE_DEMO_IDS = ['yaman', 'bhairav', 'bhupali', 'malkauns', 'darbari']
+interface RealRagaTrack {
+  id: string
+  ragaId: string
+  title: string
+  performer: string
+  instrument: string
+  url: string
+}
+
+const REAL_RAGA_TRACKS: RealRagaTrack[] = [
+  {
+    id: 'yaman',
+    ragaId: 'yaman',
+    title: 'Raag Yaman — Sitar Exposition',
+    performer: 'Wikimedia Commons Classical Sample',
+    instrument: 'Sitar',
+    url: '/audio/ragas/yaman.ogg',
+  },
+  {
+    id: 'bhairavi',
+    ragaId: 'bhairavi',
+    title: 'Raag Bhairavi — Traditional Art Song (1931)',
+    performer: 'Meerut Classical Vocal Archive',
+    instrument: 'Vocal & Ensemble',
+    url: '/audio/ragas/bhairavi.ogg',
+  },
+  {
+    id: 'durga',
+    ragaId: 'durga',
+    title: 'Raag Durga — Concert Ensemble (1937)',
+    performer: 'Uday Shankar & Ravi Shankar Archive',
+    instrument: 'Sitar & Ensemble',
+    url: '/audio/ragas/durga.ogg',
+  },
+  {
+    id: 'sohini',
+    ragaId: 'sohini',
+    title: 'Raag Sohni — Historical Sitar Recital (1904)',
+    performer: 'Ustad Imdad Khan',
+    instrument: 'Sitar',
+    url: '/audio/ragas/sohini.ogg',
+  },
+  {
+    id: 'malkauns',
+    ragaId: 'malkauns',
+    title: 'Raag Malkauns — Bandish, Aaroh & Avroh',
+    performer: 'NCERT Classical Music Archive',
+    instrument: 'Vocal & Tanpura',
+    url: '/audio/ragas/malkauns.ogg',
+  },
+]
+
+function formatTimestamp(sec: number): string {
+  const m = Math.floor(sec / 60)
+  const s = (sec % 60).toFixed(1).padStart(4, '0')
+  return `${m}:${s}`
+}
 
 export function IdentifyView({
   tonicMode,
   onChangeTonicMode,
   onSelectRaga,
 }: IdentifyViewProps) {
-  const [listenMode, setListenMode] = useState<'idle' | 'mic' | 'demo' | 'file'>('idle')
-  const [demoRagaId, setDemoRagaId] = useState<string | null>(null)
+  const [listenMode, setListenMode] = useState<'idle' | 'mic' | 'track' | 'file'>('idle')
+  const [activeTrack, setActiveTrack] = useState<RealRagaTrack | null>(null)
   const [fileName, setFileName] = useState<string | null>(null)
+  const [fileAudioUrl, setFileAudioUrl] = useState<string | null>(null)
+  const [fileDurationSec, setFileDurationSec] = useState<number>(0)
   const [fileProgress, setFileProgress] = useState<number>(0)
+  const [hopSec, setHopSec] = useState<number>(0.09)
+  const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   const [liveFreq, setLiveFreq] = useState<number | null>(null)
@@ -33,10 +109,14 @@ export function IdentifyView({
   const [liveSwara, setLiveSwara] = useState<SwaraCode | null>(null)
   const [liveRms, setLiveRms] = useState<number>(0)
 
-  const [capturedEvents, setCapturedEvents] = useState<Array<{ midi: number; weight: number }>>([])
+  const [capturedFrames, setCapturedFrames] = useState<TimedPitchFrame[]>([])
+  const [showRunners, setShowRunners] = useState<boolean>(false)
+  const [showAllSegments, setShowAllSegments] = useState<boolean>(false)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const sessionStartRef = useRef<number>(0)
   const tonicModeRef = useRef(tonicMode)
+
   useEffect(() => {
     tonicModeRef.current = tonicMode
   }, [tonicMode])
@@ -44,17 +124,25 @@ export function IdentifyView({
   useEffect(() => {
     return () => {
       swaraAudio.stopListening()
+      if (fileAudioUrl && fileAudioUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(fileAudioUrl)
+      }
     }
-  }, [])
+  }, [fileAudioUrl])
 
-  const analysis = useMemo(
-    () => identifyRagasFromMidiEvents(capturedEvents, tonicMode),
-    [capturedEvents, tonicMode],
+  const analysis = useMemo(() => {
+    const midiEvents = capturedFrames.map((f) => ({ midi: f.midi, weight: f.confidence }))
+    return identifyRagasFromMidiEvents(midiEvents, tonicMode)
+  }, [capturedFrames, tonicMode])
+
+  const detailedReport = useMemo(
+    () => extractDetailedNoteReport(capturedFrames, analysis.tonicSemitone, hopSec),
+    [capturedFrames, analysis.tonicSemitone, hopSec],
   )
 
   const handleObservation = (obs: PitchObservation) => {
     setLiveRms(obs.rms)
-    if (!obs.frequency || obs.confidence < 0.72) {
+    if (!obs.frequency || obs.confidence < 0.68) {
       setLiveFreq(null)
       setLiveSwara(null)
       return
@@ -67,17 +155,31 @@ export function IdentifyView({
     setLiveCents(cents)
     setLiveSwara(code)
 
-    setCapturedEvents((prev) => {
-      const next = [...prev, { midi, weight: obs.confidence }]
-      return next.length > 260 ? next.slice(next.length - 260) : next
-    })
+    const elapsedSec = Math.max(0, (performance.now() - sessionStartRef.current) / 1000)
+    setCapturedFrames((prev) => [
+      ...prev,
+      { timeSec: elapsedSec, midi, frequency: obs.frequency!, confidence: obs.confidence },
+    ])
+  }
+
+  const resetSessionData = () => {
+    setCapturedFrames([])
+    setShowRunners(false)
+    setShowAllSegments(false)
+    setFileDurationSec(0)
+    setHopSec(0.08)
+    sessionStartRef.current = performance.now()
   }
 
   const startMic = async () => {
     setErrorMsg(null)
     setFileName(null)
-    setDemoRagaId(null)
-    setCapturedEvents([])
+    setActiveTrack(null)
+    if (fileAudioUrl && fileAudioUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(fileAudioUrl)
+    }
+    setFileAudioUrl(null)
+    resetSessionData()
     try {
       await swaraAudio.startMicListening(handleObservation)
       setListenMode('mic')
@@ -86,25 +188,43 @@ export function IdentifyView({
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Microphone access denied. Try uploading a song or tapping a Sample Raga below.',
+          : 'Microphone permission was denied. Upload an audio song or play a real Raga recording below.',
       )
     }
   }
 
-  const startSampleRaga = (raga: RagaDefinition) => {
+  const playAndAnalyzeRealTrack = async (track: RealRagaTrack) => {
+    swaraAudio.stopListening()
     setErrorMsg(null)
-    setFileName(null)
-    setCapturedEvents([])
-    setDemoRagaId(raga.id)
-    setListenMode('demo')
-    const tonic = tonicMode === 'auto' ? 0 : tonicMode
-    swaraAudio.startDemoRagaListener(raga, tonic, handleObservation)
+    if (fileAudioUrl && fileAudioUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(fileAudioUrl)
+    }
+    setActiveTrack(track)
+    setFileName(track.title)
+    setFileAudioUrl(track.url)
+    setFileProgress(6)
+    setListenMode('track')
+    resetSessionData()
+
+    try {
+      const { frames, durationSec, hopSec: usedHop } = await swaraAudio.analyzeAudioUrl(track.url, (pct) =>
+        setFileProgress(pct),
+      )
+      setFileDurationSec(durationSec)
+      setHopSec(usedHop)
+      setCapturedFrames(frames)
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? `Could not analyze ${track.title}: ${err.message}`
+          : `Could not analyze ${track.title}.`,
+      )
+    }
   }
 
   const stopAll = () => {
     swaraAudio.stopListening()
     setListenMode('idle')
-    setDemoRagaId(null)
     setLiveFreq(null)
     setLiveSwara(null)
     setLiveRms(0)
@@ -113,45 +233,69 @@ export function IdentifyView({
   const handleFileUpload = async (file: File) => {
     stopAll()
     setErrorMsg(null)
+    setActiveTrack(null)
+    if (fileAudioUrl && fileAudioUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(fileAudioUrl)
+    }
+    const objUrl = URL.createObjectURL(file)
+    setFileAudioUrl(objUrl)
     setFileName(file.name)
-    setFileProgress(5)
+    setFileProgress(4)
     setListenMode('file')
-    setCapturedEvents([])
+    setCapturedFrames([])
+    setShowRunners(false)
+    setShowAllSegments(false)
+
     try {
-      const { midiEvents } = await swaraAudio.analyzeAudioFile(file, (pct) => setFileProgress(pct))
-      if (midiEvents.length === 0) {
-        setErrorMsg('No clear melodic pitch was detected in this audio file. Try a clearer vocal or instrumental clip.')
+      const { frames, durationSec, hopSec: usedHop } = await swaraAudio.analyzeAudioFile(file, (pct) =>
+        setFileProgress(pct),
+      )
+      setFileDurationSec(durationSec)
+      setHopSec(usedHop)
+      if (frames.length === 0) {
+        setErrorMsg(
+          'No clear melodic pitch was detected in this file. Try a track with clearer vocals or melodic instrument.',
+        )
       }
-      setCapturedEvents(midiEvents)
-    } catch {
-      setErrorMsg('Could not decode this audio file. Please upload a standard MP3, WAV, M4A, or OGG file.')
+      setCapturedFrames(frames)
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? `Could not decode audio: ${err.message}. Please upload a valid MP3, WAV, M4A, OGG, or FLAC track.`
+          : 'Could not decode this audio file. Please upload a valid MP3, WAV, M4A, OGG, or FLAC track.',
+      )
     }
   }
 
-  const recentUniqueSwaras = useMemo(() => {
-    const tail = analysis.swaraSequence.slice(-24)
-    const compact: SwaraCode[] = []
-    for (const s of tail) {
-      if (compact[compact.length - 1] !== s) compact.push(s)
-    }
-    return compact.slice(-12)
-  }, [analysis.swaraSequence])
-
-  const topMatch = analysis.results[0]
+  const dominantMatch = analysis.results[0]
   const runnerUps = analysis.results.slice(1, 4)
-  const isListening = listenMode === 'mic' || listenMode === 'demo'
+  const isListeningMic = listenMode === 'mic'
+
+  const liveSwaraInfo = liveSwara ? SWARA_TABLE.find((s) => s.code === liveSwara) : null
+  const totalAnalyzedSec =
+    fileDurationSec > 0
+      ? fileDurationSec
+      : capturedFrames.length > 0
+        ? capturedFrames[capturedFrames.length - 1].timeSec
+        : 0
+
+  const displayedSegments = showAllSegments
+    ? detailedReport.segments
+    : detailedReport.segments.slice(0, 24)
+
+  const expectedTrackRaga = activeTrack ? RAGAS.find((r) => r.id === activeTrack.ragaId) : null
 
   return (
     <div className="space-y-6">
-      {/* Hero Minimal Listening Card */}
+      {/* Main Listening & Upload Card */}
       <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 sm:p-8 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
           <div>
             <span className="text-[11px] font-mono-tech uppercase tracking-[0.2em] text-[var(--accent)]">
-              DSP &amp; Swara Intelligence
+              Long-Time Dominant Raga &amp; Note Extractor
             </span>
             <h2 className="font-serif-editorial text-3xl sm:text-4xl text-[var(--ink)] mt-1">
-              Listen, Detect Swaras &amp; Identify the Raga
+              Listen, Upload Song &amp; Extract Every Swara
             </h2>
           </div>
 
@@ -176,71 +320,86 @@ export function IdentifyView({
           </label>
         </div>
 
-        {/* Center Minimal Listening Orb & Actions */}
-        <div className="flex flex-col items-center text-center py-4">
-          <div className="relative flex items-center justify-center mb-5">
-            {isListening && (
-              <span className="absolute h-32 w-32 rounded-full border-2 border-[var(--accent)] animate-pulse-ring" />
-            )}
-            <button
-              type="button"
-              onClick={isListening ? stopAll : startMic}
-              aria-label={isListening ? 'Stop listening' : 'Listen with microphone'}
-              className={`relative z-10 flex h-24 w-24 items-center justify-center rounded-full border transition-all duration-200 cursor-pointer ${
-                isListening
-                  ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-[0_12px_36px_rgba(200,100,40,0.38)] scale-105'
-                  : 'border-[var(--border)] bg-[var(--surface-soft)] text-[var(--ink)] hover:border-[var(--accent)] hover:scale-105'
-              }`}
-            >
-              {isListening ? <MicOff className="h-8 w-8" /> : <Mic className="h-8 w-8" />}
-            </button>
-          </div>
+        {/* Center Listening Orb + Upload Dropzone */}
+        <div className="grid gap-5 lg:grid-cols-[1fr_1fr] items-stretch">
+          {/* Mic Listening Column */}
+          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-soft)]/50 p-5 flex flex-col items-center justify-center text-center">
+            <div className="relative flex items-center justify-center mb-4">
+              {isListeningMic && (
+                <span className="absolute h-28 w-28 rounded-full border-2 border-[var(--accent)] animate-pulse-ring" />
+              )}
+              <button
+                type="button"
+                onClick={isListeningMic ? stopAll : startMic}
+                aria-label={isListeningMic ? 'Stop listening' : 'Listen with microphone'}
+                className={`relative z-10 flex h-20 w-20 items-center justify-center rounded-full border transition-all duration-200 cursor-pointer ${
+                  isListeningMic
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-[0_12px_36px_rgba(200,100,40,0.38)] scale-105'
+                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--accent)] hover:scale-105'
+                }`}
+              >
+                {isListeningMic ? <MicOff className="h-7 w-7" /> : <Mic className="h-7 w-7" />}
+              </button>
+            </div>
 
-          {/* Live Pitch & Swara Readout */}
-          <div className="min-h-[58px] flex flex-col items-center justify-center">
-            {isListening ? (
-              <>
-                <div className="flex items-baseline gap-3">
-                  <span className="font-serif-editorial text-4xl text-[var(--accent)]">
-                    {liveSwara ? SWARA_TABLE.find((s) => s.code === liveSwara)?.shortLabel : 'Listening…'}
+            {isListeningMic ? (
+              <div className="space-y-1.5">
+                <div className="flex items-baseline justify-center gap-2.5">
+                  <span className="font-serif-editorial text-3xl text-[var(--accent)]">
+                    {liveSwara ? <SwaraGlyph code={liveSwara} showFullWord /> : 'Listening…'}
                   </span>
-                  {liveFreq && (
-                    <span className="text-xs font-mono-tech text-[var(--ink-muted)]">
-                      {liveFreq.toFixed(1)} Hz ({liveCents >= 0 ? '+' : ''}
-                      {liveCents}¢)
+                  {liveSwaraInfo && (
+                    <span className={`rounded-full border px-2 py-0.5 text-[10px] font-mono-tech ${variantBadgeStyle(liveSwaraInfo.variant)}`}>
+                      {variantLabel(liveSwaraInfo.variant)}
                     </span>
                   )}
                 </div>
-                <div className="mt-2 h-1 w-40 overflow-hidden rounded-full bg-[var(--surface-soft)]">
+                {liveFreq && (
+                  <p className="text-xs font-mono-tech text-[var(--ink-muted)]">
+                    {liveFreq.toFixed(1)} Hz ({liveCents >= 0 ? '+' : ''}
+                    {liveCents}¢)
+                  </p>
+                )}
+                <div className="mx-auto h-1 w-36 overflow-hidden rounded-full bg-[var(--surface)]">
                   <div
                     style={{ width: `${Math.min(100, Math.round(liveRms * 550))}%` }}
                     className="h-full rounded-full bg-[var(--accent)] transition-all duration-75"
                   />
                 </div>
-              </>
-            ) : listenMode === 'file' && fileName ? (
-              <div className="space-y-1">
-                <p className="text-sm font-medium text-[var(--ink)] inline-flex items-center gap-2">
-                  <FileAudio className="h-4 w-4 text-[var(--accent)]" />
-                  {fileName}
-                </p>
-                <p className="text-xs font-mono-tech text-[var(--ink-muted)]">
-                  {fileProgress < 100 ? `Analyzing audio pitch… ${fileProgress}%` : `Analyzed ${capturedEvents.length} melodic frames`}
-                </p>
               </div>
             ) : (
-              <p className="text-sm text-[var(--ink-muted)] max-w-md">
-                Tap the mic to sing or play a song nearby, upload an audio track, or test instantly with a sample raga below.
-              </p>
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-[var(--ink)]">Live Microphone Listen</p>
+                <p className="text-xs text-[var(--ink-muted)] max-w-xs">
+                  Sing or play near your mic. Long-time tracking locks onto the single dominant Raga.
+                </p>
+              </div>
             )}
           </div>
 
-          {/* Action Buttons Row */}
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+          {/* Drag-and-Drop Audio File Upload + Active Real Track Player */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault()
+              setIsDraggingFile(true)
+            }}
+            onDragLeave={() => setIsDraggingFile(false)}
+            onDrop={(e) => {
+              e.preventDefault()
+              setIsDraggingFile(false)
+              const f = e.dataTransfer.files?.[0]
+              if (f) void handleFileUpload(f)
+            }}
+            className={`rounded-2xl border-2 border-dashed p-5 flex flex-col items-center justify-center text-center transition ${
+              isDraggingFile
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                : 'border-[var(--border)] bg-[var(--surface-soft)]/50 hover:border-[var(--accent)]/60'
+            }`}
+          >
             <input
               ref={fileInputRef}
               type="file"
-              accept="audio/*"
+              accept=".mp3,.wav,.m4a,.aac,.ogg,.flac,.webm,.mp4,audio/*"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0]
@@ -248,191 +407,381 @@ export function IdentifyView({
                 e.target.value = ''
               }}
             />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface-soft)] px-4 py-2 text-xs font-semibold text-[var(--ink)] hover:border-[var(--accent)] transition cursor-pointer"
-            >
-              <Upload className="h-3.5 w-3.5 text-[var(--accent)]" />
-              Upload Audio Song
-            </button>
 
-            {capturedEvents.length > 0 && (
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--surface)] mb-3">
+              {(listenMode === 'file' || listenMode === 'track') && fileName ? (
+                <FileAudio className="h-5 w-5 text-[var(--accent)]" />
+              ) : (
+                <Upload className="h-5 w-5 text-[var(--accent)]" />
+              )}
+            </div>
+
+            {(listenMode === 'file' || listenMode === 'track') && fileName ? (
+              <div className="w-full space-y-2.5">
+                <div>
+                  <p className="text-xs font-semibold text-[var(--ink)] truncate px-2">{fileName}</p>
+                  {activeTrack && (
+                    <p className="text-[11px] text-[var(--ink-muted)]">
+                      {activeTrack.performer} · {activeTrack.instrument}
+                    </p>
+                  )}
+                </div>
+
+                {fileProgress < 100 ? (
+                  <div className="space-y-1">
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface)]">
+                      <div
+                        style={{ width: `${fileProgress}%` }}
+                        className="h-full rounded-full bg-[var(--accent)] transition-all"
+                      />
+                    </div>
+                    <p className="text-[11px] font-mono-tech text-[var(--ink-muted)]">
+                      Extracting Swaras &amp; Notes… {fileProgress}%
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-[11px] font-mono-tech text-[var(--ink-muted)]">
+                    Analyzed {totalAnalyzedSec.toFixed(1)}s · {detailedReport.segments.length} note segments
+                  </p>
+                )}
+
+                {fileAudioUrl && (
+                  <audio controls autoPlay src={fileAudioUrl} className="w-full h-8 mt-1" />
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--ink)] hover:border-[var(--accent)] transition cursor-pointer"
+                >
+                  Upload Your Own Audio File
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                <div>
+                  <p className="text-sm font-semibold text-[var(--ink)]">Upload Audio Song</p>
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    Drag &amp; drop or browse MP3, WAV, M4A, OGG, FLAC
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-white hover:opacity-95 transition cursor-pointer"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  Select Audio File
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Real Classical Raga Recordings Library (Downloaded Real Audio) */}
+        <div className="mt-5 pt-4 border-t border-[var(--border)] space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-mono-tech uppercase tracking-wider text-[var(--ink-muted)]">
+              <Disc3 className="h-3.5 w-3.5 text-[var(--accent)]" />
+              Real Classical Raga Recordings (Click to Play &amp; Extract Full Notes)
+            </span>
+
+            {capturedFrames.length > 0 && (
               <button
                 type="button"
                 onClick={() => {
                   stopAll()
-                  setCapturedEvents([])
+                  setCapturedFrames([])
                   setFileName(null)
+                  setFileAudioUrl(null)
+                  setActiveTrack(null)
                 }}
-                className="rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] transition cursor-pointer"
+                className="rounded-full border border-[var(--border)] px-3 py-1 text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--ink)] transition cursor-pointer"
               >
-                Reset
+                Clear Analysis
               </button>
             )}
           </div>
 
-          {/* Sample Raga Quick-Test Chips */}
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-            <span className="text-[11px] font-mono-tech text-[var(--ink-muted)] mr-1">
-              Test Live Sample:
-            </span>
-            {SAMPLE_DEMO_IDS.map((id) => {
-              const r = RAGAS.find((item) => item.id === id)
-              if (!r) return null
-              const active = listenMode === 'demo' && demoRagaId === id
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+            {REAL_RAGA_TRACKS.map((track) => {
+              const active = activeTrack?.id === track.id
               return (
                 <button
-                  key={id}
+                  key={track.id}
                   type="button"
-                  onClick={() => (active ? stopAll() : startSampleRaga(r))}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition cursor-pointer ${
+                  onClick={() => void playAndAnalyzeRealTrack(track)}
+                  className={`rounded-2xl border p-3 text-left transition cursor-pointer flex flex-col justify-between gap-1 ${
                     active
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:border-[var(--accent)] hover:text-[var(--ink)]'
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                      : 'border-[var(--border)] bg-[var(--surface-soft)]/50 hover:border-[var(--accent)]'
                   }`}
                 >
-                  <AudioLines className="h-3 w-3" />
-                  {active ? `Stop ${r.name.replace('Raag ', '')}` : r.name.replace('Raag ', '')}
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs font-semibold text-[var(--ink)] leading-tight">
+                      {track.title.split('—')[0].trim()}
+                    </span>
+                    <Disc3 className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-[var(--accent)] animate-spin' : 'text-[var(--ink-muted)]'}`} />
+                  </div>
+                  <span className="text-[10px] text-[var(--ink-muted)] line-clamp-1">{track.instrument}</span>
                 </button>
               )
             })}
           </div>
-
-          {errorMsg && (
-            <div className="mt-4 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-600 dark:text-rose-300">
-              {errorMsg}
-            </div>
-          )}
         </div>
+
+        {errorMsg && (
+          <div className="mt-4 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-600 dark:text-rose-300">
+            {errorMsg}
+          </div>
+        )}
       </div>
 
-      {/* Extracted Swaras & Pitch Histogram */}
-      {capturedEvents.length > 0 && (
+      {/* Single Dominant Raga Card + Swara Histogram */}
+      {capturedFrames.length > 0 && dominantMatch && (
         <div className="grid gap-5 lg:grid-cols-2">
-          {/* Detected Swara Sequence & Histogram */}
+          {/* Dominant Single Raga Card */}
+          <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 flex flex-col justify-between space-y-4">
+            <div>
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-mono-tech uppercase tracking-wider text-[var(--accent)]">
+                    <Sparkles className="h-3 w-3" /> Primary Raga Match (Long-Time Analysis)
+                  </span>
+                  <h3 className="font-serif-editorial text-3xl sm:text-4xl text-[var(--ink)] mt-0.5">
+                    {dominantMatch.raga.name}
+                  </h3>
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    {dominantMatch.raga.thaat} · {dominantMatch.raga.timeLabel}
+                  </p>
+                </div>
+
+                <div className="text-right shrink-0">
+                  <span className="font-mono-tech text-3xl font-bold text-[var(--accent)]">
+                    {dominantMatch.confidence}%
+                  </span>
+                  <p className="text-[10px] font-mono-tech text-[var(--ink-muted)]">
+                    {dominantMatch.longTermStability}% STABILITY
+                  </p>
+                </div>
+              </div>
+
+              {expectedTrackRaga && (
+                <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-soft)]/70 px-3.5 py-2 text-xs">
+                  <span className="font-semibold text-[var(--ink)]">Archive Tag:</span>{' '}
+                  <span className="text-[var(--ink-muted)]">
+                    {expectedTrackRaga.name} ({expectedTrackRaga.thaat}) — Vadi{' '}
+                    <SwaraGlyph code={expectedTrackRaga.vadi} showFullWord />, Samvadi{' '}
+                    <SwaraGlyph code={expectedTrackRaga.samvadi} showFullWord />
+                  </span>
+                </div>
+              )}
+
+              <ul className="mt-4 space-y-1.5 text-xs text-[var(--ink-muted)]">
+                {dominantMatch.reasons.map((reason, i) => (
+                  <li key={i} className="flex items-center gap-2">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)] shrink-0" />
+                    {reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="space-y-3 pt-3 border-t border-[var(--border)]">
+              <button
+                type="button"
+                onClick={() => onSelectRaga(expectedTrackRaga ?? dominantMatch.raga, analysis.tonicSemitone)}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-[var(--accent)] px-4 py-2.5 text-xs font-semibold text-white hover:opacity-95 transition cursor-pointer"
+              >
+                Open Full {(expectedTrackRaga ?? dominantMatch.raga).name} Guide &amp; Songs
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+
+              {runnerUps.length > 0 && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowRunners((s) => !s)}
+                    className="inline-flex items-center gap-1 text-[11px] font-mono-tech text-[var(--ink-muted)] hover:text-[var(--ink)] cursor-pointer"
+                  >
+                    {showRunners ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                    {showRunners ? 'Hide close candidates' : 'Show close candidates (optional)'}
+                  </button>
+
+                  {showRunners && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {runnerUps.map((m) => (
+                        <button
+                          key={m.raga.id}
+                          type="button"
+                          onClick={() => onSelectRaga(m.raga, analysis.tonicSemitone)}
+                          className="rounded-full border border-[var(--border)] bg-[var(--surface-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink)] hover:border-[var(--accent)] transition cursor-pointer"
+                        >
+                          {m.raga.name.replace('Raag ', '')} ({m.confidence}%)
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 12-Swara Pitch Distribution Histogram */}
           <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <span className="text-[10px] font-mono-tech uppercase tracking-wider text-[var(--ink-muted)]">
-                  Step 3 · Note Extraction
+                  Tonic Sa = {WESTERN_ROOTS[analysis.tonicSemitone]}
                 </span>
                 <h3 className="text-base font-semibold text-[var(--ink)]">
-                  Detected Swaras (Tonic Sa = {WESTERN_ROOTS[analysis.tonicSemitone]})
+                  12-Swara Energy Profile
                 </h3>
               </div>
               <span className="text-xs font-mono-tech text-[var(--ink-muted)]">
-                {capturedEvents.length} frames
+                {capturedFrames.length} frames ({totalAnalyzedSec.toFixed(1)}s)
               </span>
             </div>
 
-            {/* Recent Swara Phrase Ribbon */}
-            <div className="flex flex-wrap gap-1.5 min-h-[34px]">
-              {recentUniqueSwaras.map((code, idx) => (
-                <span
-                  key={`${code}-${idx}`}
-                  className="inline-flex h-8 min-w-8 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface-soft)] px-2 text-xs font-mono-tech font-semibold text-[var(--ink)]"
-                >
-                  {code}
-                </span>
-              ))}
-            </div>
+            <SwaraNotationLegend />
 
-            {/* 12-Swara Distribution Bars */}
             <div className="space-y-1.5 pt-2">
-              <div className="grid grid-cols-12 gap-1.5 items-end h-24">
+              <div className="grid grid-cols-12 gap-1.5 items-end h-28">
                 {SWARA_TABLE.map((sw, idx) => {
                   const weight = analysis.histogram[idx] || 0
                   const heightPct = Math.max(6, Math.min(100, Math.round(weight * 320)))
                   const isPresent = weight >= 0.025
+                  const barColor =
+                    !isPresent
+                      ? 'bg-[var(--surface-soft)]'
+                      : sw.variant === 'komal'
+                        ? 'bg-amber-500'
+                        : sw.variant === 'tivra'
+                          ? 'bg-indigo-500'
+                          : 'bg-[var(--accent)]'
                   return (
                     <div key={sw.code} className="flex flex-col items-center justify-end h-full">
                       <div
                         style={{ height: `${heightPct}%` }}
-                        className={`w-full rounded-t-md transition-all duration-200 ${
-                          isPresent ? 'bg-[var(--accent)]' : 'bg-[var(--surface-soft)]'
-                        }`}
+                        className={`w-full rounded-t-md transition-all duration-200 ${barColor}`}
                         title={`${sw.name}: ${Math.round(weight * 100)}%`}
                       />
                     </div>
                   )
                 })}
               </div>
-              <div className="grid grid-cols-12 gap-1.5 text-center">
+              <div className="grid grid-cols-12 gap-1.5 text-center text-[10px]">
                 {SWARA_TABLE.map((sw) => (
-                  <span key={sw.code} className="text-[10px] font-mono-tech text-[var(--ink-muted)]">
-                    {sw.code}
-                  </span>
+                  <div key={sw.code} className="flex justify-center text-[var(--ink-muted)]">
+                    <SwaraGlyph code={sw.code} />
+                  </div>
                 ))}
               </div>
             </div>
           </div>
+        </div>
+      )}
 
-          {/* Predicted Raga Card */}
-          {topMatch && (
-            <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 flex flex-col justify-between space-y-4">
+      {/* Detailed Notes Used in Audio File / Performance */}
+      {detailedReport.segments.length > 0 && (
+        <div className="grid gap-5 lg:grid-cols-[1fr_1.3fr]">
+          {/* Per-Swara Usage Summary */}
+          <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between">
               <div>
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <span className="inline-flex items-center gap-1 text-[10px] font-mono-tech uppercase tracking-wider text-[var(--accent)]">
-                      <Sparkles className="h-3 w-3" /> Step 4 · Predicted Raga
-                    </span>
-                    <h3 className="font-serif-editorial text-3xl text-[var(--ink)] mt-0.5">
-                      {topMatch.raga.name}
-                    </h3>
-                    <p className="text-xs text-[var(--ink-muted)]">
-                      {topMatch.raga.thaat} · {topMatch.raga.timeLabel}
-                    </p>
-                  </div>
+                <span className="text-[10px] font-mono-tech uppercase tracking-wider text-[var(--accent)]">
+                  Swara Breakdown
+                </span>
+                <h3 className="text-base font-semibold text-[var(--ink)]">
+                  Notes Used in Audio ({detailedReport.swaraStats.length} Swaras)
+                </h3>
+              </div>
+              <ListMusic className="h-4 w-4 text-[var(--accent)]" />
+            </div>
 
-                  <div className="text-right">
-                    <span className="font-mono-tech text-2xl font-bold text-[var(--accent)]">
-                      {topMatch.confidence}%
+            <div className="space-y-2">
+              {detailedReport.swaraStats.map((st) => (
+                <button
+                  key={st.code}
+                  type="button"
+                  onClick={() => swaraAudio.playSwara(st.code, analysis.tonicSemitone, 0, 0.55)}
+                  className="w-full rounded-2xl border border-[var(--border)] bg-[var(--surface-soft)]/50 p-2.5 flex items-center justify-between gap-3 text-left hover:border-[var(--accent)] transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className={`h-8 min-w-8 rounded-lg border px-2 flex items-center justify-center text-xs ${variantBadgeStyle(st.variant)}`}
+                    >
+                      <SwaraGlyph code={st.code} showFullWord />
                     </span>
-                    <p className="text-[10px] font-mono-tech text-[var(--ink-muted)]">MATCH</p>
+                    <div>
+                      <p className="text-xs font-semibold text-[var(--ink)]">{st.name}</p>
+                      <p className="text-[10px] font-mono-tech text-[var(--ink-muted)]">
+                        {variantLabel(st.variant)} · ~{st.avgFreqHz.toFixed(1)} Hz
+                      </p>
+                    </div>
                   </div>
-                </div>
+                  <div className="text-right font-mono-tech">
+                    <span className="text-xs font-bold text-[var(--ink)]">{st.percentage}%</span>
+                    <span className="block text-[10px] text-[var(--ink-muted)]">
+                      {st.totalSec.toFixed(1)}s
+                    </span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
 
-                <ul className="mt-4 space-y-1.5 text-xs text-[var(--ink-muted)]">
-                  {topMatch.reasons.map((reason, i) => (
-                    <li key={i} className="flex items-center gap-2">
-                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)] shrink-0" />
-                      {reason}
-                    </li>
-                  ))}
-                </ul>
+          {/* Timestamped Note-by-Note Sequence Log */}
+          <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="inline-flex items-center gap-1 text-[10px] font-mono-tech uppercase tracking-wider text-[var(--accent)]">
+                  <Clock className="h-3 w-3" /> Timestamped Note Timeline
+                </span>
+                <h3 className="text-base font-semibold text-[var(--ink)]">
+                  Detailed Extracted Notes ({detailedReport.segments.length} events)
+                </h3>
               </div>
 
-              <div className="space-y-3 pt-2 border-t border-[var(--border)]">
+              {detailedReport.segments.length > 24 && (
                 <button
                   type="button"
-                  onClick={() => onSelectRaga(topMatch.raga, analysis.tonicSemitone)}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-[var(--accent)] px-4 py-2.5 text-xs font-semibold text-white hover:opacity-95 transition cursor-pointer"
+                  onClick={() => setShowAllSegments((s) => !s)}
+                  className="rounded-full border border-[var(--border)] bg-[var(--surface-soft)] px-3 py-1 text-[11px] font-mono-tech text-[var(--ink)] hover:border-[var(--accent)] cursor-pointer"
                 >
-                  Explore {topMatch.raga.name} Guide &amp; Song Recommendations
-                  <ArrowRight className="h-3.5 w-3.5" />
+                  {showAllSegments ? 'Show Top 24' : `Show All ${detailedReport.segments.length}`}
                 </button>
-
-                {runnerUps.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[10px] font-mono-tech text-[var(--ink-muted)] mr-1">
-                      Close matches:
-                    </span>
-                    {runnerUps.map((m) => (
-                      <button
-                        key={m.raga.id}
-                        type="button"
-                        onClick={() => onSelectRaga(m.raga, analysis.tonicSemitone)}
-                        className="rounded-full border border-[var(--border)] bg-[var(--surface-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink)] hover:border-[var(--accent)] transition cursor-pointer"
-                      >
-                        {m.raga.name.replace('Raag ', '')} ({m.confidence}%)
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+              )}
             </div>
-          )}
+
+            <div className="max-h-80 overflow-y-auto space-y-1.5 pr-1">
+              {displayedSegments.map((seg) => (
+                <button
+                  key={seg.id}
+                  type="button"
+                  onClick={() => swaraAudio.playSwara(seg.code, analysis.tonicSemitone, 0, 0.45)}
+                  className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-soft)]/40 px-3 py-2 flex items-center justify-between gap-2 text-left hover:border-[var(--accent)] transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-[11px] font-mono-tech text-[var(--ink-muted)] w-24 shrink-0">
+                      {formatTimestamp(seg.startSec)}–{formatTimestamp(seg.endSec)}
+                    </span>
+                    <span
+                      className={`h-7 min-w-7 rounded-md border px-1.5 flex items-center justify-center text-xs ${variantBadgeStyle(seg.variant)}`}
+                    >
+                      <SwaraGlyph code={seg.code} showFullWord />
+                    </span>
+                    <span className="text-xs font-medium text-[var(--ink)]">{seg.swaraName}</span>
+                  </div>
+
+                  <div className="flex items-center gap-3 font-mono-tech text-[11px] text-[var(--ink-muted)] shrink-0">
+                    <span>{seg.westernNote}</span>
+                    <span>{seg.frequencyHz.toFixed(0)} Hz</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -21,7 +21,8 @@ export class VocalTrackerController {
   private ctx: AudioContext | null = null
   private analyser: AnalyserNode | null = null
   private stream: MediaStream | null = null
-  private sourceNode: MediaStreamAudioSourceNode | null = null
+  private sourceNode: AudioNode | null = null
+  private audioElNodeMap = new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>()
   private buffer = new Float32Array(2048)
   private rafId: number | null = null
   private isDemo = false
@@ -56,11 +57,51 @@ export class VocalTrackerController {
 
     this.stream = stream
     this.isDemo = false
-    this.sourceNode = this.ctx.createMediaStreamSource(stream)
+    const micSrc = this.ctx.createMediaStreamSource(stream)
+    this.sourceNode = micSrc
     this.analyser = this.ctx.createAnalyser()
     this.analyser.fftSize = 2048
     this.analyser.smoothingTimeConstant = 0.0
-    this.sourceNode.connect(this.analyser)
+    micSrc.connect(this.analyser)
+
+    this.buffer = new Float32Array(this.analyser.fftSize)
+    this.startLoop(getSettings, onTelemetry)
+  }
+
+  /**
+   * Track an <audio> element directly (uploaded song or track) so armed instruments
+   * auto-detect its notes & Raga and play along in real time.
+   */
+  public async startAudioElement(
+    audioCtx: AudioContext,
+    audioEl: HTMLAudioElement,
+    getSettings: () => VocalTrackerSettings,
+    onTelemetry: (t: VocalTelemetry) => void,
+  ): Promise<void> {
+    this.stop()
+    this.ctx = audioCtx
+    if (this.ctx.state === 'suspended') {
+      await this.ctx.resume()
+    }
+
+    let mediaNode = this.audioElNodeMap.get(audioEl)
+    if (!mediaNode) {
+      mediaNode = this.ctx.createMediaElementSource(audioEl)
+      this.audioElNodeMap.set(audioEl, mediaNode)
+    }
+
+    this.isDemo = false
+    this.sourceNode = mediaNode
+    this.analyser = this.ctx.createAnalyser()
+    this.analyser.fftSize = 2048
+    this.analyser.smoothingTimeConstant = 0.0
+
+    // Route song cleanly to both analyser and speakers (with gentle volume so accompaniment stands out)
+    const monitor = this.ctx.createGain()
+    monitor.gain.value = 0.65
+    mediaNode.connect(this.analyser)
+    mediaNode.connect(monitor)
+    monitor.connect(this.ctx.destination)
 
     this.buffer = new Float32Array(this.analyser.fftSize)
     this.startLoop(getSettings, onTelemetry)
@@ -177,27 +218,39 @@ export class VocalTrackerController {
       let isSinging = false
       let onsetDetected = false
 
-      if (res.frequency && res.confidence > 0.72) {
+      if (res.frequency && res.confidence > 0.68) {
         isSinging = true
-        this.freqHistory.push(res.frequency)
-        if (this.freqHistory.length > 4) this.freqHistory.shift()
+
+        // Octave-error guard: reject isolated single-frame 2x/0.5x jumps relative to running pitch
+        let candidateFreq = res.frequency
+        if (this.smoothedFreq) {
+          const ratio = candidateFreq / this.smoothedFreq
+          if (Math.abs(ratio - 2.0) < 0.08) {
+            candidateFreq = candidateFreq / 2
+          } else if (Math.abs(ratio - 0.5) < 0.04) {
+            candidateFreq = candidateFreq * 2
+          }
+        }
+
+        this.freqHistory.push(candidateFreq)
+        if (this.freqHistory.length > 5) this.freqHistory.shift()
 
         const sorted = [...this.freqHistory].sort((a, b) => a - b)
         const median = sorted[Math.floor(sorted.length / 2)]
 
-        this.smoothedFreq = this.smoothedFreq ? this.smoothedFreq * 0.42 + median * 0.58 : median
+        this.smoothedFreq = this.smoothedFreq ? this.smoothedFreq * 0.4 + median * 0.6 : median
         smoothedFreq = this.smoothedFreq
         midiFloat = frequencyToMidiFloat(smoothedFreq)
         const nearestMidi = Math.round(midiFloat)
         cents = Math.round((midiFloat - nearestMidi) * 100)
         quantizedMidi = settings.autoQuantize
-          ? quantizeMidiToScale(midiFloat, settings.scale, settings.rootNote)
+          ? quantizeMidiToScale(midiFloat, settings.scale, settings.rootNote, settings.customIntervals)
           : nearestMidi
         noteName = midiToNoteName(quantizedMidi)
 
-        const rmsJump = res.rms > this.prevRms * 1.38 && res.rms > settings.sensitivity * 1.9
+        const rmsJump = res.rms > this.prevRms * 1.35 && res.rms > settings.sensitivity * 1.8
         const freshPhrase = !this.wasSinging
-        if ((rmsJump || freshPhrase) && now - this.lastOnsetAt > 135) {
+        if ((rmsJump || freshPhrase) && now - this.lastOnsetAt > 130) {
           onsetDetected = true
           this.lastOnsetAt = now
         }

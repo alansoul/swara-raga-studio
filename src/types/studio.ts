@@ -59,5 +59,6 @@ export interface VocalTrackerSettings {
   scale: ScaleMode
   rootNote: number
   autoQuantize: boolean
+  customIntervals?: number[]
   followRoles: Record<InstrumentId, VocalFollowRole>
 }

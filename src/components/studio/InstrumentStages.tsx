@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Play, Square } from 'lucide-react'
-import { midiToNoteName } from '../../audio/noteUtils'
+import { instrumentsEngine } from '../../audio/instrumentsEngine'
+import { midiToFrequency, midiToNoteName } from '../../audio/noteUtils'
+import { midiToSwara } from '../../audio/ragaClassifier'
 import type { DrumPiece } from '../../types/studio'
+import { SwaraGlyph } from '../SwaraNotation'
 import { StudioPianoKeyboard } from './StudioPianoKeyboard'
 
 interface CommonPitchedProps {
@@ -70,18 +73,27 @@ export function PianoView({
   )
 }
 
-// 2. BAROQUE ORNATE VIOLIN
+// 2. BAROQUE ORNATE VIOLIN (Interactive SVG + Fretless Gamaka Slide + 4-String Fingerboard)
 const VIOLIN_STRINGS = [
-  { name: 'G3', openMidi: 55 },
-  { name: 'D4', openMidi: 62 },
-  { name: 'A4', openMidi: 69 },
-  { name: 'E5', openMidi: 76 },
+  { name: 'G3', openMidi: 55, gauge: 3.2 },
+  { name: 'D4', openMidi: 62, gauge: 2.6 },
+  { name: 'A4', openMidi: 69, gauge: 2.0 },
+  { name: 'E5', openMidi: 76, gauge: 1.5 },
 ]
-const VIOLIN_POS = [0, 2, 4, 5, 7, 9, 11, 12]
+const VIOLIN_POS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12]
 
-export function ViolinView({ activeManualMidis, activeVocalMidis, onNoteOn, onNoteOff }: CommonPitchedProps) {
+export function ViolinView({
+  activeManualMidis,
+  activeVocalMidis,
+  highlightedSwaras,
+  tonicSemitone = 0,
+  onNoteOn,
+  onNoteOff,
+}: CommonPitchedProps) {
   const [bowMidi, setBowMidi] = useState<number | null>(null)
+  const [slidePct, setSlidePct] = useState<number | null>(null)
   const activeRef = useRef<number | null>(null)
+  const slideRef = useRef<HTMLDivElement | null>(null)
 
   const startBow = (midi: number) => {
     if (activeRef.current !== null && activeRef.current !== midi) onNoteOff(activeRef.current)
@@ -95,55 +107,167 @@ export function ViolinView({ activeManualMidis, activeVocalMidis, onNoteOn, onNo
       onNoteOff(activeRef.current)
       activeRef.current = null
     }
+    if (slidePct !== null) {
+      instrumentsEngine.noteOff('violin', 'gamaka-slide')
+      setSlidePct(null)
+    }
     setBowMidi(null)
   }
 
+  const handleSlideMove = (clientX: number) => {
+    if (!slideRef.current) return
+    const rect = slideRef.current.getBoundingClientRect()
+    const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
+    setSlidePct(pct)
+    // Continuous fretless range from G3 (55) to E6 (88)
+    const midiFloat = 55 + pct * 24
+    const freq = midiToFrequency(midiFloat)
+    instrumentsEngine.updateContinuousVoice('violin', 'gamaka-slide', freq, Math.round(midiFloat), 0.88)
+  }
+
+  const isAnyPlaying = activeManualMidis.size > 0 || activeVocalMidis.size > 0 || bowMidi !== null || slidePct !== null
+
   return (
     <div
-      className="space-y-3 select-none"
+      className="grid gap-5 lg:grid-cols-[210px_1fr] items-stretch select-none"
       onPointerUp={stopBow}
       onPointerLeave={stopBow}
     >
-      <p className="text-xs text-[var(--ink-muted)]">
-        Click or drag smoothly across any string position to bow with natural vibrato (or use keyboard A–P).
-      </p>
-      <div className="space-y-2.5">
-        {VIOLIN_STRINGS.slice().reverse().map((str) => (
-          <div key={str.name} className="flex items-center gap-2.5">
-            <span className="w-9 text-center rounded-lg border border-[var(--border)] bg-[var(--surface-soft)] py-1.5 text-xs font-mono-tech font-semibold text-[var(--ink)]">
-              {str.name}
-            </span>
-            <div className="relative flex-1 grid grid-cols-4 sm:grid-cols-8 gap-1.5">
-              {VIOLIN_POS.map((semi) => {
-                const midi = str.openMidi + semi
-                const isManual = activeManualMidis.has(midi) || bowMidi === midi
-                const isVocal = activeVocalMidis.has(midi)
-                return (
-                  <button
-                    key={midi}
-                    type="button"
-                    onPointerDown={(e) => {
-                      e.preventDefault()
-                      startBow(midi)
-                    }}
-                    onPointerEnter={(e) => {
-                      if (e.buttons === 1 || bowMidi !== null) startBow(midi)
-                    }}
-                    className={`h-10 rounded-xl border text-xs font-mono-tech font-medium transition cursor-pointer ${
-                      isVocal
-                        ? 'border-emerald-500 bg-emerald-500 text-white'
-                        : isManual
-                          ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
-                          : 'border-[var(--border)] bg-[var(--surface-soft)]/70 text-[var(--ink)] hover:border-[var(--accent)]'
-                    }`}
-                  >
-                    {midiToNoteName(midi)}
-                  </button>
-                )
-              })}
-            </div>
+      {/* Minimal Ornate Violin Silhouette */}
+      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-soft)]/70 p-4 flex flex-col items-center justify-center">
+        <svg viewBox="0 0 150 240" className="h-44 w-auto" aria-hidden="true">
+          {/* Neck & Scroll */}
+          <rect x="69" y="14" width="12" height="82" rx="4" fill="var(--surface)" stroke="var(--border)" strokeWidth="2" />
+          <circle cx="75" cy="14" r="8" fill="var(--surface)" stroke="var(--accent)" strokeWidth="1.6" />
+          {/* Violin Body */}
+          <path
+            d="M75 74 C52 74, 38 94, 45 114 C49 125, 43 132, 32 146 C18 162, 22 204, 47 218 C62 226, 88 226, 103 218 C128 204, 132 162, 118 146 C107 132, 101 125, 105 114 C112 94, 98 74, 75 74 Z"
+            fill="var(--surface)"
+            stroke={isAnyPlaying ? 'var(--accent)' : 'var(--border)'}
+            strokeWidth="2.4"
+          />
+          {/* F-holes */}
+          <path d="M56 144 C52 154, 59 164, 54 174" stroke="var(--ink-muted)" strokeWidth="2" strokeLinecap="round" fill="none" />
+          <path d="M94 144 C98 154, 91 164, 96 174" stroke="var(--ink-muted)" strokeWidth="2" strokeLinecap="round" fill="none" />
+          {/* Bridge & Tailpiece */}
+          <rect x="63" y="156" width="24" height="3.5" rx="1" fill="var(--accent)" />
+          <path d="M70 182 L80 182 L78 214 L72 214 Z" fill="var(--ink)" opacity="0.75" />
+          {/* 4 Vibrating Strings */}
+          {VIOLIN_STRINGS.map((s, idx) => {
+            const x = 70.5 + idx * 3
+            const active = Array.from(activeManualMidis)
+              .concat(Array.from(activeVocalMidis))
+              .some((m) => m >= s.openMidi && m <= s.openMidi + 12)
+            return (
+              <line
+                key={s.name}
+                x1={x}
+                y1="20"
+                x2={x}
+                y2="182"
+                stroke={active || slidePct !== null ? 'var(--accent)' : 'var(--ink-muted)'}
+                strokeWidth={active ? 2 : 1}
+              />
+            )
+          })}
+          {/* Animated Bow */}
+          <line
+            x1={isAnyPlaying ? '18' : '12'}
+            y1="146"
+            x2={isAnyPlaying ? '136' : '128'}
+            y2="132"
+            stroke="var(--accent)"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+            opacity={isAnyPlaying ? 0.95 : 0.45}
+          />
+        </svg>
+        <p className="mt-2 text-center text-[11px] text-[var(--ink-muted)] leading-snug">
+          Slide on the Gamaka ribbon or bow any string position below.
+        </p>
+      </div>
+
+      {/* Continuous Gamaka Slide + 4-String Swara Fingerboard */}
+      <div className="space-y-3">
+        {/* Continuous Fretless Meend / Gamaka Ribbon */}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-[11px] font-mono-tech text-[var(--ink-muted)]">
+            <span>FRETLESS GAMAKA / MEEND SLIDE (2 OCTAVES)</span>
+            <span>{slidePct !== null ? midiToNoteName(Math.round(55 + slidePct * 24)) : 'Drag smoothly'}</span>
           </div>
-        ))}
+          <div
+            ref={slideRef}
+            onPointerDown={(e) => {
+              e.preventDefault()
+              handleSlideMove(e.clientX)
+            }}
+            onPointerMove={(e) => {
+              if (e.buttons === 1 && slidePct !== null) handleSlideMove(e.clientX)
+            }}
+            className="relative h-9 w-full rounded-full border border-[var(--border)] bg-[var(--surface-soft)] cursor-ew-resize overflow-hidden flex items-center px-3"
+          >
+            <div className="pointer-events-none flex w-full justify-between text-[10px] font-mono-tech text-[var(--ink-muted)]/70">
+              <span>G3</span>
+              <span>C4</span>
+              <span>G4</span>
+              <span>C5</span>
+              <span>G5</span>
+            </div>
+            {slidePct !== null && (
+              <span
+                style={{ left: `${slidePct * 100}%` }}
+                className="pointer-events-none absolute top-1/2 h-6 w-6 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--accent)] shadow-md"
+              />
+            )}
+          </div>
+        </div>
+
+        {/* 4 Strings x 12 Chromatic / Raga Positions */}
+        <div className="overflow-x-auto pb-1">
+          <div className="min-w-[560px] space-y-2">
+            {VIOLIN_STRINGS.slice().reverse().map((str) => (
+              <div key={str.name} className="flex items-center gap-2">
+                <span className="w-9 shrink-0 text-center rounded-lg border border-[var(--border)] bg-[var(--surface-soft)] py-1.5 text-xs font-mono-tech font-semibold text-[var(--ink)]">
+                  {str.name}
+                </span>
+                <div className="relative flex-1 grid grid-cols-12 gap-1">
+                  {VIOLIN_POS.map((semi) => {
+                    const midi = str.openMidi + semi
+                    const isManual = activeManualMidis.has(midi) || bowMidi === midi
+                    const isVocal = activeVocalMidis.has(midi)
+                    const { semitone, code } = midiToSwara(midi, tonicSemitone)
+                    const inRaga = highlightedSwaras ? highlightedSwaras.has(semitone) : true
+                    return (
+                      <button
+                        key={midi}
+                        type="button"
+                        onPointerDown={(e) => {
+                          e.preventDefault()
+                          startBow(midi)
+                        }}
+                        onPointerEnter={(e) => {
+                          if (e.buttons === 1 || bowMidi !== null) startBow(midi)
+                        }}
+                        className={`h-10 rounded-lg border text-[10px] font-mono-tech transition cursor-pointer flex flex-col items-center justify-center leading-tight ${
+                          isVocal
+                            ? 'border-emerald-500 bg-emerald-500 text-white'
+                            : isManual
+                              ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                              : inRaga
+                                ? 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--accent)]'
+                                : 'border-[var(--border)]/60 bg-[var(--surface-soft)]/40 text-[var(--ink-muted)]/55 hover:border-[var(--accent)]'
+                        }`}
+                      >
+                        <SwaraGlyph code={code} />
+                        <span className="text-[8px] opacity-65">{midiToNoteName(midi)}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
     </div>
   )

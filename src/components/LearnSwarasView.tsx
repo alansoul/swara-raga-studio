@@ -3,6 +3,8 @@ import { Volume2, Waves } from 'lucide-react'
 import { swaraAudio } from '../audio/swaraAudioEngine'
 import { RAGAS, SWARA_TABLE, WESTERN_ROOTS } from '../data/ragas'
 import type { RagaDefinition, SwaraCode } from '../types/raga'
+import { variantBadgeStyle, variantLabel } from '../data/swaraUtils'
+import { SwaraGlyph, SwaraNotationLegend } from './SwaraNotation'
 
 interface LearnSwarasViewProps {
   tonicSemitone: number
@@ -38,7 +40,7 @@ export function LearnSwarasView({
               Interactive Ear Training
             </span>
             <h2 className="font-serif-editorial text-3xl text-[var(--ink)] mt-0.5">
-              The 12 Swaras of Indian Classical Music
+              The 12 Swaras · Shuddha, Komal &amp; Tivra
             </h2>
             <p className="text-xs text-[var(--ink-muted)] mt-1">
               Tap any Swara to hear its exact pitch relative to your Tanpura tonic (Sa).
@@ -77,31 +79,32 @@ export function LearnSwarasView({
           </div>
         </div>
 
+        <SwaraNotationLegend />
+
         {/* 12 Interactive Swara Tiles */}
         <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
           {SWARA_TABLE.map((sw) => {
             const isSelected = activeSwara === sw.code
-            const isNatural = ['S', 'R', 'G', 'M', 'P', 'D', 'N'].includes(sw.code)
             return (
               <button
                 key={sw.code}
                 type="button"
                 onClick={() => handleTapSwara(sw.code)}
-                className={`rounded-2xl border p-3.5 text-left transition cursor-pointer flex flex-col justify-between min-h-[90px] ${
+                className={`rounded-2xl border p-3.5 text-left transition cursor-pointer flex flex-col justify-between min-h-[100px] ${
                   isSelected
                     ? 'border-[var(--accent)] bg-[var(--accent-soft)] shadow-sm'
-                    : isNatural
-                      ? 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--accent)]/60'
-                      : 'border-[var(--border)] bg-[var(--surface-soft)]/70 hover:border-[var(--accent)]/60'
+                    : `${variantBadgeStyle(sw.variant)} hover:border-[var(--accent)]`
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="font-mono-tech text-lg font-bold text-[var(--ink)]">{sw.code}</span>
-                  <Volume2 className={`h-3.5 w-3.5 ${isSelected ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'}`} />
+                  <span className="text-lg">
+                    <SwaraGlyph code={sw.code} showFullWord />
+                  </span>
+                  <Volume2 className={`h-3.5 w-3.5 ${isSelected ? 'text-[var(--accent)]' : 'opacity-60'}`} />
                 </div>
                 <div className="mt-2">
-                  <span className="text-xs font-semibold text-[var(--ink)] block">{sw.shortLabel}</span>
-                  <span className="text-[10px] font-mono-tech text-[var(--ink-muted)]">{sw.westernRel}</span>
+                  <span className="text-[11px] font-semibold block">{variantLabel(sw.variant)}</span>
+                  <span className="text-[10px] font-mono-tech opacity-75">{sw.westernRel}</span>
                 </div>
               </button>
             )
@@ -114,7 +117,7 @@ export function LearnSwarasView({
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
             <span className="text-[10px] font-mono-tech uppercase tracking-wider text-[var(--accent)]">
-              Swara Spotlight
+              Swara Spotlight · {variantLabel(selectedInfo.variant)}
             </span>
             <h3 className="font-serif-editorial text-2xl text-[var(--ink)]">
               {selectedInfo.name} · Western {selectedInfo.westernRel}

@@ -1,20 +1,33 @@
-import type { MoodTag, PraharWindow, RagaDefinition, SwaraCode, SwaraInfo } from '../types/raga'
+import type { MoodTag, PraharWindow, RagaDefinition, SwaraCode, SwaraInfo, ThaatName } from '../types/raga'
 
 export const WESTERN_ROOTS = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const
 
+export const ALL_THAATS: Array<{ name: ThaatName; signature: string; description: string }> = [
+  { name: 'Bilawal Thaat', signature: 'All Shuddha (S R G M P D N)', description: 'Natural major parent scale; bright, pure morning clarity.' },
+  { name: 'Kalyan Thaat', signature: "Tivra Ma' (S R G M' P D N)", description: 'Defined by sharp Tivra Madhyam; serene twilight brilliance.' },
+  { name: 'Khamaj Thaat', signature: 'Komal Ni (S R G M P D N̲)', description: 'Soft flat Nishad in descent; lyrical romance & devotion.' },
+  { name: 'Bhairav Thaat', signature: 'Komal Re & Dha (S R̲ G M P D̲ N)', description: 'Majestic dawn gravity with flat 2nd and flat 6th.' },
+  { name: 'Kafi Thaat', signature: 'Komal Ga & Ni (S R G̲ M P D N̲)', description: 'Expressive Dorian color used across Khayal, Thumri & Holi.' },
+  { name: 'Asavari Thaat', signature: 'Komal Ga, Dha & Ni (S R G̲ M P D̲ N̲)', description: 'Natural minor family; deep pathos and quiet nobility.' },
+  { name: 'Todi Thaat', signature: "Komal Re, Ga, Dha + Tivra Ma' (S R̲ G̲ M' P D̲ N)", description: 'Intense late-morning devotion with sharp 4th and 3 komal swaras.' },
+  { name: 'Bhairavi Thaat', signature: 'Komal Re, Ga, Dha, Ni (S R̲ G̲ M P D̲ N̲)', description: 'All four komal swaras; compassionate, timeless finale.' },
+  { name: 'Poorvi Thaat', signature: "Komal Re, Dha + Tivra Ma' (S R̲ G M' P D̲ N)", description: 'Twilight mystery blending Shuddha Ga with Komal Re/Dha & Tivra Ma\'.' },
+  { name: 'Marwa Thaat', signature: "Komal Re + Tivra Ma' (S R̲ G M' P D N)", description: 'Sunset intensity with Komal Re, Shuddha Dha, and Tivra Ma\'.' },
+]
+
 export const SWARA_TABLE: SwaraInfo[] = [
-  { semitone: 0, code: 'S', name: 'Sa (Shadja)', shortLabel: 'Sa', westernRel: 'Root (1)', description: 'Immovable tonic anchor — the home base of every Raga.' },
-  { semitone: 1, code: 'r', name: 'Komal Re', shortLabel: 're', westernRel: 'b2', description: 'Flat 2nd — evocative, contemplative dawn tension (Bhairav, Todi).' },
-  { semitone: 2, code: 'R', name: 'Shuddha Re', shortLabel: 'Re', westernRel: '2', description: 'Natural 2nd — bright, uplifting step away from Sa.' },
-  { semitone: 3, code: 'g', name: 'Komal Ga', shortLabel: 'ga', westernRel: 'b3', description: 'Minor 3rd — soulful pathos and nocturnal depth (Darbari, Malkauns).' },
-  { semitone: 4, code: 'G', name: 'Shuddha Ga', shortLabel: 'Ga', westernRel: '3', description: 'Major 3rd — luminous, romantic warmth (Yaman, Bhupali).' },
-  { semitone: 5, code: 'M', name: 'Shuddha Ma', shortLabel: 'Ma', westernRel: '4', description: 'Natural 4th — calm, devotional balance and sweetness.' },
-  { semitone: 6, code: 'm', name: "Tivra Ma", shortLabel: "Ma'", westernRel: '#4', description: 'Sharp 4th — signature twilight glow of Kalyan & Yaman.' },
-  { semitone: 7, code: 'P', name: 'Pa (Pancham)', shortLabel: 'Pa', westernRel: '5', description: 'Immovable perfect 5th — harmonic pillar of stability.' },
-  { semitone: 8, code: 'd', name: 'Komal Dha', shortLabel: 'dha', westernRel: 'b6', description: 'Flat 6th — tender melancholy, reverence, and stillness.' },
-  { semitone: 9, code: 'D', name: 'Shuddha Dha', shortLabel: 'Dha', westernRel: '6', description: 'Natural 6th — open, joyous, and lyrical resonance.' },
-  { semitone: 10, code: 'n', name: 'Komal Ni', shortLabel: 'ni', westernRel: 'b7', description: 'Flat 7th — gentle yearning and fluid descent.' },
-  { semitone: 11, code: 'N', name: 'Shuddha Ni', shortLabel: 'Ni', westernRel: '7', description: 'Leading 7th — yearning pull resolving upward into Sa.' },
+  { semitone: 0, code: 'S', baseName: 'Sa', name: 'Sa (Shadja)', shortLabel: 'Sa', variant: 'achal', westernRel: 'Root (1)', description: 'Immovable (Achal) tonic anchor — the home base of every Raga.' },
+  { semitone: 1, code: 'r', baseName: 'Re', name: 'Komal Re', shortLabel: 'Re̲', variant: 'komal', westernRel: '♭2', description: 'Komal (Flat) 2nd — contemplative dawn tension (Bhairav, Bhairavi, Todi, Marwa).' },
+  { semitone: 2, code: 'R', baseName: 'Re', name: 'Shuddha Re', shortLabel: 'Re', variant: 'shuddha', westernRel: '2', description: 'Shuddha (Natural) 2nd — bright, uplifting step away from Sa.' },
+  { semitone: 3, code: 'g', baseName: 'Ga', name: 'Komal Ga', shortLabel: 'Ga̲', variant: 'komal', westernRel: '♭3', description: 'Komal (Flat) 3rd — soulful pathos and nocturnal depth (Darbari, Malkauns, Bhairavi).' },
+  { semitone: 4, code: 'G', baseName: 'Ga', name: 'Shuddha Ga', shortLabel: 'Ga', variant: 'shuddha', westernRel: '3', description: 'Shuddha (Natural) 3rd — luminous, romantic warmth (Yaman, Bhupali, Poorvi).' },
+  { semitone: 5, code: 'M', baseName: 'Ma', name: 'Shuddha Ma', shortLabel: 'Ma', variant: 'shuddha', westernRel: '4', description: 'Shuddha (Natural) 4th — calm, devotional balance and sweetness.' },
+  { semitone: 6, code: 'm', baseName: 'Ma', name: "Tivra Ma'", shortLabel: "Ma'", variant: 'tivra', westernRel: '♯4', description: 'Tivra (Sharp) 4th — signature twilight glow of Kalyan, Todi, Poorvi & Marwa.' },
+  { semitone: 7, code: 'P', baseName: 'Pa', name: 'Pa (Pancham)', shortLabel: 'Pa', variant: 'achal', westernRel: '5', description: 'Immovable (Achal) perfect 5th — harmonic pillar of stability.' },
+  { semitone: 8, code: 'd', baseName: 'Dha', name: 'Komal Dha', shortLabel: 'Dha̲', variant: 'komal', westernRel: '♭6', description: 'Komal (Flat) 6th — tender melancholy, reverence, and stillness.' },
+  { semitone: 9, code: 'D', baseName: 'Dha', name: 'Shuddha Dha', shortLabel: 'Dha', variant: 'shuddha', westernRel: '6', description: 'Shuddha (Natural) 6th — open, joyous, and lyrical resonance.' },
+  { semitone: 10, code: 'n', baseName: 'Ni', name: 'Komal Ni', shortLabel: 'Ni̲', variant: 'komal', westernRel: '♭7', description: 'Komal (Flat) 7th — gentle yearning and fluid descent.' },
+  { semitone: 11, code: 'N', baseName: 'Ni', name: 'Shuddha Ni', shortLabel: 'Ni', variant: 'shuddha', westernRel: '7', description: 'Shuddha (Natural) 7th — yearning pull resolving upward into upper Sa.' },
 ]
 
 export const SWARA_CODE_TO_SEMITONE: Record<SwaraCode, number> = {
@@ -42,14 +55,14 @@ export const MOOD_OPTIONS: Array<{ id: MoodTag; label: string; subtitle: string 
 ]
 
 export const PRAHAR_INFO: Record<PraharWindow, { label: string; hours: string; hint: string }> = {
-  dawn: { label: 'Sandhiprakash Dawn', hours: '4 AM – 7 AM', hint: 'Sunrise transition ragas with Komal Re & Dha' },
-  morning: { label: 'Morning Prahar', hours: '7 AM – 10 AM', hint: 'Bright natural-scale morning melodies' },
-  'late-morning': { label: 'Late Morning', hours: '10 AM – 1 PM', hint: 'Reflective Komal Ga & Dha ragas' },
-  afternoon: { label: 'Afternoon Prahar', hours: '1 PM – 4 PM', hint: 'Warm midday ragas emphasizing Shuddha Ma' },
-  twilight: { label: 'Evening Twilight', hours: '4 PM – 7 PM', hint: 'Dusk ragas welcoming Tivra Ma' },
-  evening: { label: 'First Night Prahar', hours: '7 PM – 10 PM', hint: 'Classic concert-opening evening ragas' },
-  night: { label: 'Second Night Prahar', hours: '10 PM – 1 AM', hint: 'Romantic & expressive nocturnal ragas' },
-  midnight: { label: 'Midnight & Deep Night', hours: '1 AM – 4 AM', hint: 'Profound, meditative & grave ragas' },
+  dawn: { label: 'Sandhiprakash Dawn', hours: '4 AM – 7 AM', hint: 'Sunrise transition ragas with Komal Re & Komal Dha' },
+  morning: { label: 'Morning Prahar', hours: '7 AM – 10 AM', hint: 'Bright natural-scale & morning Bhairav/Bilawal melodies' },
+  'late-morning': { label: 'Late Morning', hours: '10 AM – 1 PM', hint: 'Reflective Komal Ga & Dha ragas (Todi, Asavari, Bhairavi)' },
+  afternoon: { label: 'Afternoon Prahar', hours: '1 PM – 4 PM', hint: 'Warm midday ragas emphasizing Shuddha Ma (Bhimpalasi)' },
+  twilight: { label: 'Evening Twilight', hours: '4 PM – 7 PM', hint: 'Sandhiprakash dusk ragas welcoming Tivra Ma\' (Poorvi, Marwa, Yaman)' },
+  evening: { label: 'First Night Prahar', hours: '7 PM – 10 PM', hint: 'Classic concert-opening evening ragas (Yaman, Bhupali, Desh)' },
+  night: { label: 'Second Night Prahar', hours: '10 PM – 1 AM', hint: 'Romantic & expressive nocturnal ragas (Bageshri, Kafi, Khamaj)' },
+  midnight: { label: 'Midnight & Deep Night', hours: '1 AM – 4 AM', hint: 'Profound, meditative & deep ragas (Malkauns, Darbari, Sohni)' },
 }
 
 export function getCurrentPrahar(date = new Date()): PraharWindow {
@@ -83,14 +96,14 @@ export const RAGAS: RagaDefinition[] = [
     summary:
       'Often the first raga taught to beginners, Yaman glows with Tivra Madhyam (Ma\') and creates an atmosphere of luminous evening calm.',
     characteristics: [
-      'Uses Tivra Ma (sharp 4th) as its defining jewel.',
-      'Often begins from Mandra Ni (lower N) gliding up to Ga, bypassing Sa in ascent.',
+      'Uses Tivra Ma\' (sharp 4th) as its defining jewel.',
+      'Often begins from Mandra Ni gliding up to Ga, bypassing Sa in ascent.',
       'Vadi Ga and Samvadi Ni give phrases a radiant, uplifting cadence.',
     ],
     songs: [
       { title: 'Eri Aali Piya Bin', artist: 'Pt. Bhimsen Joshi / Kishori Amonkar', style: 'Classical Bandish', note: 'Iconic Drut Khayal in Teentaal' },
-      { title: 'Chandan Sa Badan', artist: 'Mukesh (Saraswatichandra)', style: 'Film / Semi-Classical', note: 'Gentle Kalyan melody highlighting Ga & Ma\'' },
-      { title: 'Jiya Le Gayo Ji Mora', artist: 'Lata Mangeshkar', style: 'Film / Semi-Classical', note: 'Classic Yaman phrasing on N R G m' },
+      { title: 'Chandan Sa Badan', artist: 'Mukesh (Saraswatichandra)', style: 'Film / Semi-Classical', note: 'Gentle Kalyan melody highlighting Ga & Tivra Ma\'' },
+      { title: 'Jiya Le Gayo Ji Mora', artist: 'Lata Mangeshkar', style: 'Film / Semi-Classical', note: 'Classic Yaman phrasing on N R G Ma\'' },
       { title: 'Evening Raga Recital in Yaman', artist: 'Pt. Hariprasad Chaurasia (Bansuri)', style: 'Instrumental', note: 'Pure flute alaap & jod in Yaman' },
     ],
     accent: '#C86428',
@@ -113,16 +126,158 @@ export const RAGAS: RagaDefinition[] = [
     summary:
       'One of the oldest foundational ragas of Hindustani music, evoking the stillness and sacred grandeur of sunrise.',
     characteristics: [
-      'Defined by slow, oscillating andolan on Komal Re (re) and Komal Dha (dha).',
-      'Strong contrast between Shuddha Ga/Ni and flat re/dha creates unmistakable gravity.',
+      'Defined by slow, oscillating andolan on Komal Re and Komal Dha.',
+      'Strong contrast between Shuddha Ga/Ni and flat Komal Re/Dha creates unmistakable gravity.',
       'Traditional sunrise raga associated with Lord Shiva.',
     ],
     songs: [
       { title: 'Jago Mohan Pyare', artist: 'Pt. Jasraj / Ustad Amir Khan', style: 'Classical Bandish', note: 'Renowned morning Bhairav bandish' },
-      { title: 'Mohe Bhool Gaye Sanwariya', artist: 'Lata Mangeshkar (Baiju Bawra)', style: 'Film / Semi-Classical', note: 'Deep Bhairav pathos and komal re' },
+      { title: 'Mohe Bhool Gaye Sanwariya', artist: 'Lata Mangeshkar (Baiju Bawra)', style: 'Film / Semi-Classical', note: 'Deep Bhairav pathos and Komal Re' },
       { title: 'Alap & Vilambit in Bhairav', artist: 'Ustad Bismillah Khan (Shehnai)', style: 'Instrumental', note: 'Evocative dawn shehnai invocation' },
     ],
     accent: '#2C3A67',
+  },
+  {
+    id: 'bhairavi',
+    name: 'Raag Bhairavi',
+    thaat: 'Bhairavi Thaat',
+    jati: 'Sampurna – Sampurna (7/7)',
+    swaras: [0, 1, 3, 5, 7, 8, 10],
+    aaroh: ['S', 'r', 'g', 'M', 'P', 'd', 'n', 'S'],
+    avroh: ['S', 'n', 'd', 'P', 'M', 'g', 'r', 'S'],
+    pakad: ['M', 'g', 'r', 'S', 'r', 'g', 'M', 'P', 'd', 'P', 'M', 'g', 'r', 'S'],
+    vadi: 'M',
+    samvadi: 'S',
+    timeLabel: 'Morning / Concert Finale (Sarvakalik)',
+    prahars: ['morning', 'late-morning'],
+    moods: ['devotional', 'melancholic', 'peaceful'],
+    rasa: 'Karuna & Bhakti (Compassion, Devotion, Farewell)',
+    summary:
+      'Known as the queen of ragas (Sadaa Suhagan), Bhairavi uses all four Komal swaras (Re̲, Ga̲, Dha̲, Ni̲) and traditionally concludes classical concerts.',
+    characteristics: [
+      'Uses all four Komal swaras: Komal Re, Komal Ga, Komal Dha, and Komal Ni.',
+      'Performers often weave subtle chromatic touches in light-classical Thumri & Bhajan.',
+      'Equivalent to Phrygian mode in Western theory and Hanumatodi in Carnatic.',
+    ],
+    songs: [
+      { title: 'Babul Mora Naihar Chhooto Hi Jaye', artist: 'K. L. Saigal / Pt. Bhimsen Joshi', style: 'Classical Bandish', note: 'Immortal Bhairavi thumri of farewell' },
+      { title: 'Mile Sur Mera Tumhara', artist: 'Pt. Bhimsen Joshi & Ensemble', style: 'Devotional', note: 'Beloved national unity melody in Bhairavi' },
+      { title: 'Tu Ganga Ki Mauj', artist: 'Mohammed Rafi (Baiju Bawra)', style: 'Film / Semi-Classical', note: 'Flowing Komal swara lyricism' },
+    ],
+    accent: '#7E4A6B',
+  },
+  {
+    id: 'poorvi',
+    name: 'Raag Poorvi',
+    thaat: 'Poorvi Thaat',
+    jati: 'Sampurna – Sampurna (7/7)',
+    swaras: [0, 1, 4, 5, 6, 7, 8, 11],
+    aaroh: ['N', 'r', 'G', 'm', 'P', 'd', 'N', 'S'],
+    avroh: ['S', 'N', 'd', 'P', 'm', 'G', 'M', 'G', 'r', 'S'],
+    pakad: ['N', 'r', 'G', 'm', 'd', 'P', 'm', 'G', 'M', 'G', 'r', 'S'],
+    vadi: 'G',
+    samvadi: 'N',
+    timeLabel: 'Sunset / Evening Sandhiprakash (4 PM – 7 PM)',
+    prahars: ['twilight'],
+    moods: ['meditative', 'melancholic', 'devotional'],
+    rasa: 'Karuna & Shanta (Dusk Contemplation, Quiet Mystery)',
+    summary:
+      'Parent raga of Poorvi Thaat, sung right as daylight fades into dusk—combining Komal Re & Komal Dha with both Madhyams (Shuddha Ma and Tivra Ma\').',
+    characteristics: [
+      'Uses Komal Re, Komal Dha, Shuddha Ga, Shuddha Ni, and Tivra Ma\'.',
+      'Touches Shuddha Ma gently in descent (m G M G r S) for deep twilight poignancy.',
+      'Classic Sandhiprakash evening raga bridging afternoon and night.',
+    ],
+    songs: [
+      { title: 'Pyari Payaliya', artist: 'Classical Khayal in Poorvi', style: 'Classical Bandish', note: 'Traditional dusk bandish showcasing both Madhyams' },
+      { title: 'Twilight Sitar Alap in Poorvi', artist: 'Ustad Vilayat Khan', style: 'Instrumental', note: 'Subtle meend from Tivra Ma\' through Shuddha Ma to Ga' },
+    ],
+    accent: '#6F495E',
+  },
+  {
+    id: 'puriya-dhanashree',
+    name: 'Raag Puriya Dhanashree',
+    thaat: 'Poorvi Thaat',
+    jati: 'Sampurna – Sampurna (7/7)',
+    swaras: [0, 1, 4, 6, 7, 8, 11],
+    aaroh: ['N', 'r', 'G', 'm', 'P', 'd', 'N', 'S'],
+    avroh: ['r', 'N', 'd', 'P', 'm', 'G', 'm', 'r', 'G', 'r', 'S'],
+    pakad: ['N', 'r', 'G', 'm', 'P', 'd', 'P', 'm', 'G', 'm', 'r', 'S'],
+    vadi: 'P',
+    samvadi: 'r',
+    timeLabel: 'Sunset / Early Evening (5 PM – 8 PM)',
+    prahars: ['twilight', 'evening'],
+    moods: ['romantic', 'melancholic', 'devotional'],
+    rasa: 'Karuna & Shringara (Crimson Sunset Longing)',
+    summary:
+      'A deeply moving evening raga of Poorvi Thaat with Komal Re, Komal Dha, and Tivra Ma\', celebrated for expressive meend gliding across Pa, Ga, and Komal Re.',
+    characteristics: [
+      'Omit Shuddha Ma completely (unlike Raag Poorvi).',
+      'Highlights Pa (Vadi) and Komal Re (Samvadi) with dramatic dusk leaps.',
+      'Signature phrase: N r G m P, d P m G, m r G r S.',
+    ],
+    songs: [
+      { title: 'Payaliya Jhankar Mori', artist: 'Ustad Amir Khan / Classical', style: 'Classical Bandish', note: 'Renowned Puriya Dhanashree khayal' },
+      { title: 'Tori Jai Jai Kartar', artist: 'Pt. Bhimsen Joshi', style: 'Classical Bandish', note: 'Deeply devotional dusk exposition' },
+      { title: 'Rut Aa Gayi Re', artist: 'Lata Mangeshkar (1947 Earth)', style: 'Film / Semi-Classical', note: 'Evocative dusk melody in Puriya Dhanashree' },
+    ],
+    accent: '#9C4246',
+  },
+  {
+    id: 'marwa',
+    name: 'Raag Marwa',
+    thaat: 'Marwa Thaat',
+    jati: 'Shadav – Shadav (6/6)',
+    swaras: [0, 1, 4, 6, 9, 11],
+    aaroh: ['N', 'r', 'G', 'm', 'D', 'N', 'r', 'S'],
+    avroh: ['r', 'N', 'D', 'm', 'G', 'r', 'S'],
+    pakad: ['D', 'm', 'G', 'r', 'G', 'm', 'D', 'r', 'N', 'D', 'm', 'G', 'r', 'S'],
+    vadi: 'r',
+    samvadi: 'D',
+    timeLabel: 'Late Afternoon / Sunset (4 PM – 7 PM)',
+    prahars: ['twilight'],
+    moods: ['meditative', 'melancholic'],
+    rasa: 'Vairagya & Gambhira (Austerity, Restless Dusk)',
+    summary:
+      'Parent raga of Marwa Thaat that omits Pa completely and rests intensely on Komal Re and Shuddha Dha—creating a dramatic, suspended sunset tension.',
+    characteristics: [
+      'Pa (5th) is strictly omitted (Varjit) in both Aaroh and Avroh.',
+      'Deliberately avoids resting on Sa, hovering around Komal Re (Vadi) and Shuddha Dha (Samvadi).',
+      'Komal Re + Tivra Ma\' + Shuddha Dha gives Marwa its unmistakable silhouette.',
+    ],
+    songs: [
+      { title: 'Piya More Anat Des', artist: 'Ustad Amir Khan', style: 'Classical Bandish', note: 'Masterpiece Vilambit Jhumra exposition in Marwa' },
+      { title: 'Payal Baje Chhanan', artist: 'Classical Bandish in Marwa', style: 'Classical Bandish', note: 'Crisp Drut composition highlighting Komal Re & Dha' },
+    ],
+    accent: '#A84E32',
+  },
+  {
+    id: 'sohni',
+    name: 'Raag Sohni',
+    thaat: 'Marwa Thaat',
+    jati: 'Shadav – Shadav (6/6)',
+    swaras: [0, 1, 4, 6, 9, 11],
+    aaroh: ['S', 'G', 'm', 'D', 'N', 'S', 'r', 'S'],
+    avroh: ['S', 'N', 'D', 'm', 'G', 'r', 'S'],
+    pakad: ['S', 'G', 'm', 'D', 'N', 'S', 'r', 'S', 'N', 'D', 'm', 'G'],
+    vadi: 'D',
+    samvadi: 'G',
+    timeLabel: 'Pre-Dawn / Late Night (2 AM – 5 AM)',
+    prahars: ['midnight', 'dawn'],
+    moods: ['energetic', 'romantic', 'devotional'],
+    rasa: 'Shringara & Adbhuta (Soaring Pre-Dawn Radiance)',
+    summary:
+      'Shares Marwa’s notes (omitting Pa) yet soars vibrantly into the upper octave around Taar Sa and Taar Komal Re, shining just before dawn.',
+    characteristics: [
+      'Omit Pa completely; thrives in the upper tetrachord (m D N S\' r\').',
+      'Shuddha Dha is Vadi and Shuddha Ga is Samvadi, reversing Marwa\'s gravity.',
+      'Bright, soaring Tarana and pre-dawn Khayal favorite.',
+    ],
+    songs: [
+      { title: 'Jhoomti Chali Hawa', artist: 'Mukesh (Sangeet Samrat Tansen)', style: 'Film / Semi-Classical', note: 'Soaring upper-register Sohni phrases' },
+      { title: 'Pre-Dawn Bansuri in Sohni', artist: 'Pt. Hariprasad Chaurasia', style: 'Instrumental', note: 'Sparkling upper-octave glides' },
+    ],
+    accent: '#C46835',
   },
   {
     id: 'bhupali',
@@ -142,16 +297,73 @@ export const RAGAS: RagaDefinition[] = [
     summary:
       'A pristine five-note pentatonic raga omitting Ma and Ni completely—known as Mohanam in Carnatic music and deeply beloved worldwide.',
     characteristics: [
-      'Strictly five swaras: Sa, Re, Ga, Pa, Dha (major pentatonic).',
+      'Strictly five Shuddha swaras: Sa, Re, Ga, Pa, Dha (major pentatonic).',
       'Clean, open intervals ideal for beginners learning pitch accuracy.',
       'Shares notes with Deshkar, distinguished by lower-register emphasis on Ga.',
     ],
     songs: [
       { title: 'Saheliyan Aao Milne', artist: 'Classical Chota Khayal', style: 'Classical Bandish', note: 'Joyful Teentaal composition in Bhupali' },
-      { title: 'Jyoti Kalash Chhalke', artist: 'Lata Mangeshkar', style: 'Film / Semi-Classical', note: 'Iconic dawn-prayer melody in Bhupali' },
+      { title: 'Jyoti Kalash Chhalke', artist: 'Lata Mangeshkar', style: 'Film / Semi-Classical', note: 'Iconic prayer melody in Bhupali' },
       { title: 'Pankh Hote To Ud Aati Re', artist: 'Lata Mangeshkar (Sehra)', style: 'Film / Semi-Classical', note: 'Pure pentatonic Bhupali lyricism' },
     ],
     accent: '#2B7A6B',
+  },
+  {
+    id: 'durga',
+    name: 'Raag Durga',
+    thaat: 'Bilawal Thaat',
+    jati: 'Audav – Audav (5/5 Pentatonic)',
+    swaras: [0, 2, 5, 7, 9],
+    aaroh: ['S', 'R', 'M', 'P', 'D', 'S'],
+    avroh: ['S', 'D', 'P', 'M', 'R', 'S'],
+    pakad: ['D', 'M', 'P', 'D', 'M', 'R', 'S'],
+    vadi: 'M',
+    samvadi: 'S',
+    timeLabel: 'Late Evening / Night (9 PM – 12 AM)',
+    prahars: ['evening', 'night'],
+    moods: ['devotional', 'peaceful', 'energetic'],
+    rasa: 'Veera & Shanta (Strength, Clarity, Devotion)',
+    summary:
+      'A luminous five-note raga of Bilawal Thaat omitting Ga and Ni completely, famous for crisp, bold leaps between Ma, Dha, and Re.',
+    characteristics: [
+      'Uses five Shuddha swaras: Sa, Re, Ma, Pa, Dha (omits Ga & Ni).',
+      'Descending glide Dha → Ma → Re → Sa gives Durga its commanding character.',
+      'Named after Goddess Durga, invoking courage and clarity.',
+    ],
+    songs: [
+      { title: 'Tu Ras Kan Re', artist: 'Classical Bandish in Durga', style: 'Classical Bandish', note: 'Crisp Teentaal khayal' },
+      { title: 'Geet Gaya Pattharon Ne', artist: 'Asha Bhosle', style: 'Film / Semi-Classical', note: 'Classic pentatonic Durga melody' },
+    ],
+    accent: '#B36A2E',
+  },
+  {
+    id: 'pahadi',
+    name: 'Raag Pahadi',
+    thaat: 'Bilawal Thaat',
+    jati: 'Audav – Sampurna (5/7 Folk-Classical)',
+    swaras: [0, 2, 4, 7, 9, 5, 11],
+    aaroh: ['S', 'R', 'G', 'P', 'D', 'S'],
+    avroh: ['S', 'N', 'D', 'P', 'M', 'G', 'R', 'S'],
+    pakad: ['S', 'R', 'G', 'P', 'D', 'P', 'G', 'R', 'S', 'D', 'P', 'D', 'S'],
+    vadi: 'S',
+    samvadi: 'P',
+    timeLabel: 'Evening / Any Time (Dhun & Folk)',
+    prahars: ['twilight', 'evening', 'night'],
+    moods: ['romantic', 'peaceful', 'energetic'],
+    rasa: 'Shringara & Prakriti (Mountain Breeze, Nostalgia)',
+    summary:
+      'Born from Himalayan folk melodies and elevated to concert stage by maestros like Pt. Shivkumar Sharma, Pahadi flows effortlessly across lower and middle octaves.',
+    characteristics: [
+      'Centers around Bhupali pentatonic core with delicate passing touches of Ma and Ni.',
+      'Frequently explores the Mandra (lower) octave Dha and Pa.',
+      'One of the most loved ragas for Santoor, Flute, and classic cinema songs.',
+    ],
+    songs: [
+      { title: 'Chaudhvin Ka Chand Ho', artist: 'Mohammed Rafi', style: 'Film / Semi-Classical', note: 'Timeless romantic Pahadi classic' },
+      { title: 'Lag Ja Gale', artist: 'Lata Mangeshkar (Woh Kaun Thi)', style: 'Film / Semi-Classical', note: 'Iconic bittersweet Pahadi melody' },
+      { title: 'Pahadi Dhun on Santoor', artist: 'Pt. Shivkumar Sharma', style: 'Instrumental', note: 'Shimmering mountain-folk concert finale' },
+    ],
+    accent: '#3B7A75',
   },
   {
     id: 'malkauns',
@@ -171,7 +383,7 @@ export const RAGAS: RagaDefinition[] = [
     summary:
       'A hypnotic five-note midnight raga that omits Re and Pa completely, creating an oceanic, meditative suspension of time.',
     characteristics: [
-      'Uses only Sa, komal ga, Shuddha Ma, komal dha, komal ni.',
+      'Uses only Sa, Komal Ga, Shuddha Ma, Komal Dha, Komal Ni.',
       'Both Re and Pa are strictly omitted (Varjit), centering gravity on Ma and Sa.',
       'One of the most ancient ragas, known as Hindolam in Carnatic music.',
     ],
@@ -198,9 +410,9 @@ export const RAGAS: RagaDefinition[] = [
     moods: ['melancholic', 'meditative'],
     rasa: 'Gambhira & Karuna (Regal Solemnity, Deep Pathos)',
     summary:
-      'Attributed to Miyan Tansen in Akbar’s court, Darbari is the sovereign midnight raga marked by slow, weighted oscillations on komal ga and dha.',
+      'Attributed to Miyan Tansen in Akbar’s court, Darbari is the sovereign midnight raga marked by slow, weighted oscillations on Komal Ga and Komal Dha.',
     characteristics: [
-      'Famous for heavy, slow andolan (oscillation) on Komal Ga (ga) and Komal Dha (dha).',
+      'Famous for heavy, slow andolan (oscillation) on Komal Ga and Komal Dha.',
       'Winding vakra (zigzag) descent: S d n P, M P g M R S.',
       'Performed at slow, dignified tempo in the lower and middle octaves.',
     ],
@@ -372,16 +584,16 @@ export const RAGAS: RagaDefinition[] = [
     moods: ['melancholic', 'meditative', 'devotional'],
     rasa: 'Karuna & Shanta (Poignant Intensity, Morning Contemplation)',
     summary:
-      'One of the crown jewels of Hindustani music, combining Komal re, Komal ga, Komal dha with Tivra Ma\' and Shuddha Ni.',
+      'One of the crown jewels of Hindustani music, combining Komal Re, Komal Ga, Komal Dha with Tivra Ma\' and Shuddha Ni.',
     characteristics: [
-      'Signature combination of flat re, ga, dha alongside sharp Ma\' (Tivra Ma).',
-      'Deeply expressive microtonal glides between Komal ga and Komal re.',
+      'Signature combination of Komal Re, Komal Ga, Komal Dha alongside Tivra Ma\'.',
+      'Deeply expressive microtonal glides between Komal Ga and Komal Re.',
       'Considered the pinnacle test of pitch precision in morning concerts.',
     ],
     songs: [
       { title: 'Garajata Barasata', artist: 'Pt. Kumar Gandharva / Classical', style: 'Classical Bandish', note: 'Classic Miyan ki Todi bandish' },
       { title: 'Insaan Bano', artist: 'Mohammed Rafi (Baiju Bawra)', style: 'Film / Semi-Classical', note: 'Dramatic Todi composition' },
-      { title: 'Morning Sitar in Todi', artist: 'Pt. Ravi Shankar', style: 'Instrumental', note: 'Exquisite meend on Komal ga & re' },
+      { title: 'Morning Sitar in Todi', artist: 'Pt. Ravi Shankar', style: 'Instrumental', note: 'Exquisite meend on Komal Ga & Komal Re' },
     ],
     accent: '#6E4C78',
   },
@@ -403,8 +615,8 @@ export const RAGAS: RagaDefinition[] = [
     summary:
       'The bright all-Shuddha natural major equivalent of Indian classical music, with Alhaiya Bilawal adding a graceful touch of Komal Ni in descent.',
     characteristics: [
-      'Uses all seven natural (Shuddha) swaras, mirroring the Western Major scale.',
-      'Alhaiya Bilawal weaves a subtle Komal Ni (n) inside D n D P descents.',
+      'Uses all seven Shuddha swaras, mirroring the Western Major scale.',
+      'Alhaiya Bilawal weaves a subtle Komal Ni inside D n D P descents.',
       'Radiance, clarity, and optimistic morning energy.',
     ],
     songs: [
@@ -430,11 +642,11 @@ export const RAGAS: RagaDefinition[] = [
     moods: ['melancholic', 'peaceful'],
     rasa: 'Karuna & Vairagya (Quiet Renunciation, Gentleness)',
     summary:
-      'A serene late-morning raga that ascends on five notes (skipping Ga and Ni) and descends gently through Komal ga, dha, and ni.',
+      'A serene late-morning raga that ascends on five notes (skipping Ga and Ni) and descends gently through Komal Ga, Komal Dha, and Komal Ni.',
     characteristics: [
-      'Komal ga and Komal ni appear primarily in the descent.',
-      'Komal dha (Vadi) carries gentle emotional weight.',
-      'Closely linked to Jaunpuri, distinguished by how Komal Re vs Shuddha Re is used.',
+      'Komal Ga and Komal Ni appear primarily in the descent.',
+      'Komal Dha (Vadi) carries gentle emotional weight.',
+      'Closely linked to Jaunpuri, distinguished by Komal vs Shuddha Re treatment.',
     ],
     songs: [
       { title: 'Mero Piya Rasiya', artist: 'Classical Bandish', style: 'Classical Bandish', note: 'Expressive late-morning Asavari khayal' },
@@ -458,16 +670,16 @@ export const RAGAS: RagaDefinition[] = [
     moods: ['melancholic', 'romantic', 'meditative'],
     rasa: 'Karuna & Shringara (Bittersweet Emotion, Soulful Yearning)',
     summary:
-      'Simply change Bhupali’s Shuddha Ga to Komal ga, and bright joy transforms instantly into the deeply moving pathos of Shivaranjani.',
+      'Simply change Bhupali’s Shuddha Ga to Komal Ga, and bright joy transforms instantly into the deeply moving pathos of Shivaranjani.',
     characteristics: [
-      'Minor pentatonic scale: Sa, Re, komal ga, Pa, Dha.',
+      'Minor pentatonic scale: Sa, Re, Komal Ga, Pa, Dha.',
       'Omits Ma and Ni entirely, giving every phrase piercing emotional clarity.',
       'Widely beloved across classical recitals, ghazals, and cinema.',
     ],
     songs: [
       { title: 'Kahin Deep Jale Kahin Dil', artist: 'Lata Mangeshkar (Bees Saal Baad)', style: 'Film / Semi-Classical', note: 'Haunting Shivaranjani classic' },
       { title: 'Mere Naina Sawan Bhadon', artist: 'Kishore Kumar / Lata Mangeshkar', style: 'Film / Semi-Classical', note: 'Iconic bittersweet Shivaranjani melody' },
-      { title: 'Jaane Kahan Gaye Woh Din', artist: 'Mukesh (Mera Naam Joker)', style: 'Film / Semi-Classical', note: 'Poignant komal-ga contour' },
+      { title: 'Jaane Kahan Gaye Woh Din', artist: 'Mukesh (Mera Naam Joker)', style: 'Film / Semi-Classical', note: 'Poignant Komal Ga contour' },
     ],
     accent: '#8D3B56',
   },

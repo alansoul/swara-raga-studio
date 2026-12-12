@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Keyboard, Mic, MicOff, Sparkles, Sliders, Square, Volume2 } from 'lucide-react'
+import {
+  Keyboard,
+  Mic,
+  MicOff,
+  Music2,
+  Sliders,
+  Sparkles,
+  Square,
+  Upload,
+  Volume2,
+} from 'lucide-react'
 import { instrumentsEngine } from '../../audio/instrumentsEngine'
 import {
   INSTRUMENTS,
@@ -8,6 +18,7 @@ import {
   getScaleHarmonyMidi,
   midiToFrequency,
 } from '../../audio/noteUtils'
+import { identifyRagasFromMidiEvents, midiToSwara } from '../../audio/ragaClassifier'
 import { vocalTracker } from '../../audio/vocalTracker'
 import { RAGAS, WESTERN_ROOTS } from '../../data/ragas'
 import type {
@@ -17,6 +28,7 @@ import type {
   VocalTelemetry,
   VocalTrackerSettings,
 } from '../../types/studio'
+import { SwaraGlyph } from '../SwaraNotation'
 import { InstrumentArtwork } from './InstrumentArtwork'
 import {
   DrumsView,
@@ -58,9 +70,10 @@ const INITIAL_ROLES: Record<InstrumentId, VocalFollowRole> = {
 
 interface InstrumentsStudioViewProps {
   tonicSemitone: number
+  onActiveInstrumentChange?: (inst: InstrumentId) => void
 }
 
-export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewProps) {
+export function InstrumentsStudioView({ tonicSemitone, onActiveInstrumentChange }: InstrumentsStudioViewProps) {
   const [activeInstrument, setActiveInstrument] = useState<InstrumentId>('piano')
   const [baseOctave, setBaseOctave] = useState<number>(4)
   const [masterVolume, setMasterVolume] = useState<number>(0.84)
@@ -69,7 +82,15 @@ export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewPr
   const [coupler, setCoupler] = useState<boolean>(true)
   const [bellowsPressure, setBellowsPressure] = useState<number>(0.9)
   const [drones, setDrones] = useState<Record<number, boolean>>({})
+
+  const [autoDetectRaga, setAutoDetectRaga] = useState<boolean>(true)
   const [ragaOverlayId, setRagaOverlayId] = useState<string>('yaman')
+  const [detectedTonic, setDetectedTonic] = useState<number>(tonicSemitone)
+  const [detectedRagaLabel, setDetectedRagaLabel] = useState<string>('Raag Yaman')
+
+  const [songFileUrl, setSongFileUrl] = useState<string | null>(null)
+  const [songFileName, setSongFileName] = useState<string | null>(null)
+  const [isTrackingSong, setIsTrackingSong] = useState<boolean>(false)
 
   const [manualActiveMidis, setManualActiveMidis] = useState<Set<number>>(() => new Set())
   const [vocalActiveByInst, setVocalActiveByInst] = useState<Partial<Record<InstrumentId, Set<number>>>>({})
@@ -77,24 +98,41 @@ export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewPr
 
   const [telemetry, setTelemetry] = useState<VocalTelemetry>(INITIAL_TELEMETRY)
   const [micError, setMicError] = useState<string | null>(null)
-  const [settings, setSettings] = useState<VocalTrackerSettings>({
-    sensitivity: 0.016,
+  const [settings, setSettings] = useState<VocalTrackerSettings>(() => ({
+    sensitivity: 0.013,
     scale: 'raga-yaman',
     rootNote: tonicSemitone,
     autoQuantize: true,
+    customIntervals: RAGAS[0].swaras,
     followRoles: INITIAL_ROLES,
-  })
+  }))
 
+  const audioElRef = useRef<HTMLAudioElement | null>(null)
+  const songInputRef = useRef<HTMLInputElement | null>(null)
   const settingsRef = useRef(settings)
+  const autoDetectRef = useRef(autoDetectRaga)
   const activeInstrumentRef = useRef(activeInstrument)
   const baseOctaveRef = useRef(baseOctave)
   const keyPressedMidiRef = useRef<Map<string, { instrument: InstrumentId; midi: number }>>(new Map())
   const lastPluckedVocalRef = useRef<Partial<Record<InstrumentId, number>>>({})
+  const autoBufferRef = useRef<Array<{ midi: number; weight: number }>>([])
   const vocalBeatStepRef = useRef(0)
 
+  const effectiveSettings = useMemo(() => {
+    const r = RAGAS.find((item) => item.id === ragaOverlayId)
+    return {
+      ...settings,
+      rootNote: detectedTonic,
+      customIntervals: r ? r.swaras : undefined,
+    }
+  }, [settings, ragaOverlayId, detectedTonic])
+
   useEffect(() => {
-    settingsRef.current = settings
-  }, [settings])
+    settingsRef.current = effectiveSettings
+  }, [effectiveSettings])
+  useEffect(() => {
+    autoDetectRef.current = autoDetectRaga
+  }, [autoDetectRaga])
   useEffect(() => {
     activeInstrumentRef.current = activeInstrument
   }, [activeInstrument])
@@ -117,6 +155,12 @@ export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewPr
   useEffect(() => {
     instrumentsEngine.setBellowsPressure(bellowsPressure)
   }, [bellowsPressure])
+
+  useEffect(() => {
+    return () => {
+      if (songFileUrl) URL.revokeObjectURL(songFileUrl)
+    }
+  }, [songFileUrl])
 
   const handleManualNoteOn = useCallback((midi: number, instOverride?: InstrumentId) => {
     const inst = instOverride ?? activeInstrumentRef.current
@@ -166,7 +210,24 @@ export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewPr
         return
       }
 
-      const expression = Math.max(0.32, Math.min(1.0, t.rms * 6.5))
+      // Live Auto-Raga & Tonic Detection from incoming singing or song audio
+      if (autoDetectRef.current && t.midi !== null) {
+        autoBufferRef.current.push({ midi: Math.round(t.midi), weight: Math.max(0.5, t.confidence) })
+        if (autoBufferRef.current.length > 180) {
+          autoBufferRef.current.shift()
+        }
+        if (autoBufferRef.current.length >= 16 && autoBufferRef.current.length % 10 === 0) {
+          const detected = identifyRagasFromMidiEvents(autoBufferRef.current, 'auto')
+          const winner = detected.results[0]
+          if (winner) {
+            setDetectedTonic(detected.tonicSemitone)
+            setRagaOverlayId(winner.raga.id)
+            setDetectedRagaLabel(`${winner.raga.name} (${winner.confidence}%)`)
+          }
+        }
+      }
+
+      const expression = Math.max(0.35, Math.min(1.0, t.rms * 6.8))
       const nextMap: Partial<Record<InstrumentId, Set<number>>> = {}
 
       for (const inst of INSTRUMENTS) {
@@ -189,10 +250,10 @@ export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewPr
         let targetFreq = t.smoothedFrequency ?? midiToFrequency(targetMidi)
 
         if (role === 'harmony-3rd') {
-          targetMidi = getScaleHarmonyMidi(t.quantizedMidi, 2, cfg.scale, cfg.rootNote)
+          targetMidi = getScaleHarmonyMidi(t.quantizedMidi, 2, cfg.scale, cfg.rootNote, cfg.customIntervals)
           targetFreq = midiToFrequency(targetMidi)
         } else if (role === 'harmony-5th') {
-          targetMidi = getScaleHarmonyMidi(t.quantizedMidi, 4, cfg.scale, cfg.rootNote)
+          targetMidi = getScaleHarmonyMidi(t.quantizedMidi, 4, cfg.scale, cfg.rootNote, cfg.customIntervals)
           targetFreq = midiToFrequency(targetMidi)
         } else if (role === 'bass') {
           targetMidi = Math.max(36, t.quantizedMidi - 12)
@@ -228,6 +289,8 @@ export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewPr
 
   const startMic = async () => {
     setMicError(null)
+    setIsTrackingSong(false)
+    autoBufferRef.current = []
     try {
       const ctx = instrumentsEngine.ensureContext()
       await vocalTracker.startMic(ctx, () => settingsRef.current, handleTelemetry)
@@ -238,12 +301,36 @@ export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewPr
 
   const startDemoVocal = async () => {
     setMicError(null)
+    setIsTrackingSong(false)
+    autoBufferRef.current = []
     const ctx = instrumentsEngine.ensureContext()
     await vocalTracker.startDemoVocal(ctx, () => settingsRef.current, handleTelemetry)
   }
 
+  const startSongFileTracking = async (file: File) => {
+    setMicError(null)
+    autoBufferRef.current = []
+    if (songFileUrl) URL.revokeObjectURL(songFileUrl)
+    const url = URL.createObjectURL(file)
+    setSongFileUrl(url)
+    setSongFileName(file.name)
+    setIsTrackingSong(true)
+  }
+
+  const attachAndPlaySong = async () => {
+    const el = audioElRef.current
+    if (!el) return
+    const ctx = instrumentsEngine.ensureContext()
+    await vocalTracker.startAudioElement(ctx, el, () => settingsRef.current, handleTelemetry)
+    void el.play()
+  }
+
   const stopTracker = () => {
     vocalTracker.stop()
+    setIsTrackingSong(false)
+    if (audioElRef.current && !audioElRef.current.paused) {
+      audioElRef.current.pause()
+    }
     const pitched: InstrumentId[] = ['violin', 'flute', 'saxophone', 'harmonium', 'piano', 'guitar', 'harp']
     pitched.forEach((inst) => {
       instrumentsEngine.noteOff(inst, 'vocal')
@@ -262,7 +349,6 @@ export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewPr
     }
   }, [])
 
-  // Keyboard playability
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
@@ -333,31 +419,48 @@ export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewPr
     [vocalActiveByInst, activeInstrument],
   )
 
+  const liveSwaraCode = useMemo(() => {
+    if (!telemetry.isSinging || telemetry.quantizedMidi === null) return null
+    return midiToSwara(telemetry.quantizedMidi, detectedTonic).code
+  }, [telemetry.isSinging, telemetry.quantizedMidi, detectedTonic])
+
   const currentMeta = INSTRUMENTS.find((i) => i.id === activeInstrument) ?? INSTRUMENTS[0]
 
   return (
     <div className="space-y-5">
-      {/* Minimal Studio Header + Sing-to-Play Bar */}
+      {/* Studio Header + Auto-Detect Song / Sing Tracker */}
       <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 shadow-sm space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <span className="text-[11px] font-mono-tech uppercase tracking-[0.2em] text-[var(--accent)]">
-              Interactive Instrument Studio
+              Interactive Instrument Studio · Auto-Raga &amp; Song Tracking
             </span>
             <h2 className="font-serif-editorial text-3xl text-[var(--ink)]">
-              Play 8 Instruments · Sing to Auto-Track
+              Play 8 Instruments · Track Singing or Any Song
             </h2>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {!telemetry.active || telemetry.isDemo ? (
+            <input
+              ref={songInputRef}
+              type="file"
+              accept=".mp3,.wav,.m4a,.aac,.ogg,.flac,.webm,.mp4,audio/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0]
+                if (f) void startSongFileTracking(f)
+                e.target.value = ''
+              }}
+            />
+
+            {!telemetry.active || telemetry.isDemo || isTrackingSong ? (
               <button
                 type="button"
                 onClick={startMic}
                 className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-white hover:opacity-95 transition cursor-pointer"
               >
                 <Mic className="h-3.5 w-3.5" />
-                Sing (Mic Track)
+                Sing / Mic Track
               </button>
             ) : (
               <button
@@ -369,6 +472,15 @@ export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewPr
                 Stop Mic
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => songInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface-soft)] px-3.5 py-2 text-xs font-medium text-[var(--ink)] hover:border-[var(--accent)] transition cursor-pointer"
+            >
+              <Upload className="h-3.5 w-3.5 text-[var(--accent)]" />
+              Play Along Song
+            </button>
 
             {!telemetry.isDemo ? (
               <button
@@ -392,42 +504,99 @@ export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewPr
           </div>
         </div>
 
-        {micError && (
-          <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-600 dark:text-rose-300">
-            {micError} — Try <strong>Demo Singer</strong> to watch the instruments track live singing immediately.
+        {/* Uploaded Song Live Tracking Bar */}
+        {songFileUrl && (
+          <div className="rounded-2xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] p-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Music2 className="h-4 w-4 text-[var(--accent)] shrink-0" />
+              <span className="text-xs font-semibold text-[var(--ink)] truncate max-w-[220px]">
+                {songFileName}
+              </span>
+            </div>
+            <audio
+              ref={audioElRef}
+              controls
+              src={songFileUrl}
+              onPlay={() => void attachAndPlaySong()}
+              className="h-8 flex-1 min-w-[220px]"
+            />
+            <button
+              type="button"
+              onClick={stopTracker}
+              className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-[11px] font-medium text-[var(--ink)] cursor-pointer"
+            >
+              Stop Sync
+            </button>
           </div>
         )}
 
-        {/* Compact Live Vocal Telemetry + Role Matrix */}
+        {micError && (
+          <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-600 dark:text-rose-300">
+            {micError} — Try <strong>Demo Singer</strong> or <strong>Play Along Song</strong> to hear live tracking immediately.
+          </div>
+        )}
+
+        {/* Live Telemetry + Auto-Raga Quantizer + Ensemble Role Matrix */}
         <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-soft)]/70 p-3.5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-center min-w-[68px]">
-                <span className="text-[9px] font-mono-tech uppercase text-[var(--ink-muted)] block">Sung</span>
-                <span className="font-mono-tech text-base font-bold text-emerald-600 dark:text-emerald-400">
-                  {telemetry.isSinging ? telemetry.noteName : '—'}
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-center min-w-[74px]">
+                <span className="text-[9px] font-mono-tech uppercase text-[var(--ink-muted)] block">
+                  Note / Swara
+                </span>
+                <span className="font-mono-tech text-base font-bold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1">
+                  {telemetry.isSinging ? (
+                    <>
+                      <span>{telemetry.noteName}</span>
+                      {liveSwaraCode && (
+                        <span className="text-xs opacity-90">
+                          (<SwaraGlyph code={liveSwaraCode} />)
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    '—'
+                  )}
                 </span>
               </div>
+
               <div className="text-xs text-[var(--ink-muted)]">
                 <div className="font-mono-tech text-[var(--ink)] font-medium">
-                  {telemetry.smoothedFrequency ? `${telemetry.smoothedFrequency.toFixed(1)} Hz` : 'Ready for voice'}
+                  {telemetry.smoothedFrequency ? `${telemetry.smoothedFrequency.toFixed(1)} Hz` : 'Ready for voice or song'}
                 </div>
                 <div className="text-[11px]">
-                  Armed instruments track your melody in real time
+                  {autoDetectRaga
+                    ? `Auto-Detected: ${detectedRagaLabel} · Sa=${WESTERN_ROOTS[detectedTonic]}`
+                    : `Manual Raga Lock · Sa=${WESTERN_ROOTS[detectedTonic]}`}
                 </div>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setAutoDetectRaga((v) => !v)}
+                className={`rounded-full border px-3 py-1 text-xs font-mono-tech transition cursor-pointer ${
+                  autoDetectRaga
+                    ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold'
+                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]'
+                }`}
+              >
+                Auto-Raga: {autoDetectRaga ? 'ON' : 'OFF'}
+              </button>
+
               <label className="flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1">
-                <span className="text-[var(--ink-muted)]">Raga Guide:</span>
+                <span className="text-[var(--ink-muted)]">Raga:</span>
                 <select
                   aria-label="Raga Swara Highlight Overlay"
                   value={ragaOverlayId}
-                  onChange={(e) => setRagaOverlayId(e.target.value)}
+                  onChange={(e) => {
+                    setAutoDetectRaga(false)
+                    setRagaOverlayId(e.target.value)
+                  }}
                   className="bg-transparent font-mono-tech font-semibold text-[var(--ink)] focus:outline-none cursor-pointer"
                 >
-                  <option value="none">Western Notes</option>
+                  <option value="none">Chromatic (All 12)</option>
                   {RAGAS.map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.name.replace('Raag ', '')}
@@ -436,9 +605,17 @@ export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewPr
                 </select>
               </label>
 
-              <span className="text-[11px] font-mono-tech text-[var(--ink-muted)]">
-                Sa={WESTERN_ROOTS[tonicSemitone]}
-              </span>
+              <button
+                type="button"
+                onClick={() => setSettings((p) => ({ ...p, autoQuantize: !p.autoQuantize }))}
+                className={`rounded-full border px-2.5 py-1 text-[11px] font-mono-tech cursor-pointer ${
+                  settings.autoQuantize
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]'
+                }`}
+              >
+                {settings.autoQuantize ? 'Raga Snap' : 'Free Glide'}
+              </button>
             </div>
           </div>
 
@@ -495,7 +672,10 @@ export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewPr
             <button
               key={inst.id}
               type="button"
-              onClick={() => setActiveInstrument(inst.id)}
+              onClick={() => {
+                setActiveInstrument(inst.id)
+                onActiveInstrumentChange?.(inst.id)
+              }}
               className={`rounded-2xl border p-3 flex flex-col items-center text-center transition cursor-pointer ${
                 selected
                   ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] shadow-sm'
@@ -510,7 +690,7 @@ export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewPr
         })}
       </div>
 
-      {/* Active Instrument Interactive Card */}
+      {/* Active Instrument Card */}
       <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 shadow-sm space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border)]">
           <div>
@@ -589,7 +769,7 @@ export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewPr
             activeManualMidis={manualActiveMidis}
             activeVocalMidis={activeVocalForSelected}
             highlightedSwaras={highlightedSwaras}
-            tonicSemitone={tonicSemitone}
+            tonicSemitone={detectedTonic}
             onNoteOn={(m) => handleManualNoteOn(m, 'piano')}
             onNoteOff={(m) => handleManualNoteOff(m, 'piano')}
           />
@@ -599,6 +779,8 @@ export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewPr
             baseOctave={baseOctave}
             activeManualMidis={manualActiveMidis}
             activeVocalMidis={activeVocalForSelected}
+            highlightedSwaras={highlightedSwaras}
+            tonicSemitone={detectedTonic}
             onNoteOn={(m) => handleManualNoteOn(m, 'violin')}
             onNoteOff={(m) => handleManualNoteOff(m, 'violin')}
           />
@@ -651,7 +833,7 @@ export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewPr
             activeManualMidis={manualActiveMidis}
             activeVocalMidis={activeVocalForSelected}
             highlightedSwaras={highlightedSwaras}
-            tonicSemitone={tonicSemitone}
+            tonicSemitone={detectedTonic}
             onNoteOn={(m) => handleManualNoteOn(m, 'harmonium')}
             onNoteOff={(m) => handleManualNoteOff(m, 'harmonium')}
           />
@@ -670,7 +852,7 @@ export function InstrumentsStudioView({ tonicSemitone }: InstrumentsStudioViewPr
           </span>
           <span className="font-mono-tech">
             <span className="text-[var(--accent)]">●</span> Manual ·{' '}
-            <span className="text-emerald-500">●</span> Vocal
+            <span className="text-emerald-500">●</span> Vocal / Song Tracked
           </span>
         </div>
       </div>

@@ -3,6 +3,8 @@ import { ArrowLeft, Clock, Disc3, Heart, Play, Sparkles, Volume2 } from 'lucide-
 import { swaraAudio } from '../audio/swaraAudioEngine'
 import { SWARA_TABLE, WESTERN_ROOTS } from '../data/ragas'
 import type { RagaDefinition, SwaraCode } from '../types/raga'
+import { variantBadgeStyle } from '../data/swaraUtils'
+import { SwaraGlyph, SwaraNotationLegend } from './SwaraNotation'
 
 interface RagaDetailPanelProps {
   raga: RagaDefinition
@@ -30,10 +32,10 @@ export function RagaDetailPanel({
     })
   }
 
-  const getSwaraTitle = (code: SwaraCode) => {
-    const found = SWARA_TABLE.find((s) => s.code === code)
-    return found ? `${found.name} (${found.westernRel})` : code
-  }
+  const getSwaraInfo = (code: SwaraCode) => SWARA_TABLE.find((s) => s.code === code) ?? SWARA_TABLE[0]
+
+  const vadiInfo = getSwaraInfo(raga.vadi)
+  const samvadiInfo = getSwaraInfo(raga.samvadi)
 
   return (
     <div className="space-y-5">
@@ -89,13 +91,17 @@ export function RagaDetailPanel({
             <span className="text-[10px] font-mono-tech uppercase tracking-wider text-[var(--ink-muted)]">
               Vadi (King)
             </span>
-            <p className="mt-1 text-base font-semibold text-[var(--ink)]">{getSwaraTitle(raga.vadi)}</p>
+            <p className="mt-1 text-base font-semibold text-[var(--ink)]">
+              <SwaraGlyph code={raga.vadi} showFullWord /> · {vadiInfo.name}
+            </p>
           </div>
           <div className="rounded-2xl bg-[var(--surface-soft)] p-3.5">
             <span className="text-[10px] font-mono-tech uppercase tracking-wider text-[var(--ink-muted)]">
               Samvadi (Queen)
             </span>
-            <p className="mt-1 text-base font-semibold text-[var(--ink)]">{getSwaraTitle(raga.samvadi)}</p>
+            <p className="mt-1 text-base font-semibold text-[var(--ink)]">
+              <SwaraGlyph code={raga.samvadi} showFullWord /> · {samvadiInfo.name}
+            </p>
           </div>
           <div className="rounded-2xl bg-[var(--surface-soft)] p-3.5">
             <span className="inline-flex items-center gap-1 text-[10px] font-mono-tech uppercase tracking-wider text-[var(--ink-muted)]">
@@ -112,7 +118,7 @@ export function RagaDetailPanel({
         </div>
       </div>
 
-      {/* Interactive Aaroh, Avroh & Pakad */}
+      {/* Interactive Aaroh, Avroh & Pakad with Komal / Tivra notation */}
       <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -121,6 +127,7 @@ export function RagaDetailPanel({
               Tap any Swara pill or press Listen (Tonic Sa = {WESTERN_ROOTS[tonicSemitone]})
             </p>
           </div>
+          <SwaraNotationLegend />
         </div>
 
         {(
@@ -141,18 +148,24 @@ export function RagaDetailPanel({
               <div className="flex flex-wrap items-center gap-1.5">
                 {row.codes.map((code, i) => {
                   const isPlaying = activeSeq === row.key && activeStepIdx === i
+                  const info = getSwaraInfo(code)
+                  const isUpperSa =
+                    code === 'S' &&
+                    ((row.key === 'aaroh' && i === row.codes.length - 1) ||
+                      (row.key === 'avroh' && i === 0))
                   return (
                     <button
                       key={`${row.key}-${i}`}
                       type="button"
-                      onClick={() => swaraAudio.playSwara(code, tonicSemitone, 0, 0.55)}
-                      className={`h-8 min-w-8 rounded-lg border px-2 text-xs font-mono-tech font-semibold transition cursor-pointer ${
+                      title={info.name}
+                      onClick={() => swaraAudio.playSwara(code, tonicSemitone, isUpperSa ? 1 : 0, 0.55)}
+                      className={`h-9 min-w-9 rounded-lg border px-2 text-xs transition cursor-pointer flex items-center justify-center ${
                         isPlaying
                           ? 'border-[var(--accent)] bg-[var(--accent)] text-white scale-105 shadow-sm'
-                          : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--accent)]'
+                          : `${variantBadgeStyle(info.variant)} hover:border-[var(--accent)]`
                       }`}
                     >
-                      {code}
+                      <SwaraGlyph code={code} octave={isUpperSa ? 'taar' : 'madhya'} showFullWord />
                     </button>
                   )
                 })}

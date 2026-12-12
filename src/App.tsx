@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { AudioLines, BookOpen, Compass, Moon, Music, Piano, Sun } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { AudioLines, BookOpen, Compass, Moon, Music, Piano, Sun, Volume2, VolumeX } from 'lucide-react'
 import { swaraAudio } from './audio/swaraAudioEngine'
 import { IdentifyView } from './components/IdentifyView'
 import { LearnSwarasView } from './components/LearnSwarasView'
@@ -7,16 +7,21 @@ import { MoodTimeView } from './components/MoodTimeView'
 import { RagaDetailPanel } from './components/RagaDetailPanel'
 import { RagaExplorerView } from './components/RagaExplorerView'
 import { InstrumentsStudioView } from './components/studio/InstrumentsStudioView'
+import { SideInstrumentTheme, type SideThemeKind } from './components/studio/SideInstrumentTheme'
+import { RAGAS, getCurrentPrahar } from './data/ragas'
 import type { RagaDefinition } from './types/raga'
+import type { InstrumentId } from './types/studio'
 
 type TabId = 'identify' | 'instruments' | 'ragas' | 'mood' | 'learn'
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>('identify')
+  const [studioInstrument, setStudioInstrument] = useState<InstrumentId>('piano')
   const [selectedRaga, setSelectedRaga] = useState<RagaDefinition | null>(null)
   const [tonicMode, setTonicMode] = useState<number | 'auto'>('auto')
   const [detectedTonic, setDetectedTonic] = useState<number>(0)
   const [tanpuraOn, setTanpuraOn] = useState<boolean>(false)
+  const [ambientThemeOn, setAmbientThemeOn] = useState<boolean>(false)
   const [darkMode, setDarkMode] = useState<boolean>(false)
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(() => new Set(['yaman', 'bhairav']))
 
@@ -28,13 +33,24 @@ export function App() {
 
   const effectiveTonic = tonicMode === 'auto' ? detectedTonic : tonicMode
 
+  const ambientRaga = useMemo(() => {
+    if (selectedRaga) return selectedRaga
+    const prahar = getCurrentPrahar()
+    return RAGAS.find((r) => r.prahars.includes(prahar)) ?? RAGAS[0]
+  }, [selectedRaga])
+
   useEffect(() => {
     swaraAudio.toggleTanpura(tanpuraOn, effectiveTonic)
   }, [tanpuraOn, effectiveTonic])
 
   useEffect(() => {
+    swaraAudio.toggleAmbientTheme(ambientThemeOn, ambientRaga, effectiveTonic, 0.22)
+  }, [ambientThemeOn, ambientRaga, effectiveTonic])
+
+  useEffect(() => {
     return () => {
       swaraAudio.toggleTanpura(false, 0)
+      swaraAudio.toggleAmbientTheme(false, RAGAS[0], 0)
       swaraAudio.stopSequence()
       swaraAudio.stopListening()
     }
@@ -63,11 +79,15 @@ export function App() {
     { id: 'learn', label: 'Learn Swaras', shortLabel: 'Swaras', icon: Music },
   ]
 
+  const sideTheme: SideThemeKind = activeTab === 'instruments' ? studioInstrument : 'classical'
+
   return (
-    <div className="min-h-screen flex flex-col pb-24 md:pb-10">
+    <div className="relative min-h-screen flex flex-col pb-24 md:pb-10">
+      {/* Instrument-Adaptive Blended Side Artwork */}
+      <SideInstrumentTheme theme={sideTheme} />
       {/* Minimal Sticky Header */}
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/85 backdrop-blur-xl">
-        <div className="mx-auto max-w-5xl px-4 sm:px-6 py-3.5 flex items-center justify-between gap-4">
+        <div className="mx-auto max-w-5xl px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3">
           <button
             type="button"
             onClick={() => {
@@ -113,20 +133,38 @@ export function App() {
             })}
           </nav>
 
-          {/* Theme Toggle */}
-          <button
-            type="button"
-            onClick={() => setDarkMode((d) => !d)}
-            aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-            className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--accent)] transition cursor-pointer"
-          >
-            {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-          </button>
+          {/* Classical Ambient Theme + Light/Dark Toggle */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setAmbientThemeOn((a) => !a)}
+              title={`Classical Ambient Theme (${ambientRaga.name})`}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                ambientThemeOn
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+              }`}
+            >
+              {ambientThemeOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+              <span className="hidden sm:inline">
+                {ambientThemeOn ? `${ambientRaga.name.replace('Raag ', '')} Theme` : 'Classical Theme'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setDarkMode((d) => !d)}
+              aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--accent)] transition cursor-pointer"
+            >
+              {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+          </div>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto w-full max-w-5xl flex-1 px-4 sm:px-6 pt-6">
+      <main className="relative z-10 mx-auto w-full max-w-5xl flex-1 px-4 sm:px-6 pt-6">
         {activeTab === 'identify' && (
           <IdentifyView
             tonicMode={tonicMode}
@@ -136,7 +174,10 @@ export function App() {
         )}
 
         {activeTab === 'instruments' && (
-          <InstrumentsStudioView tonicSemitone={effectiveTonic} />
+          <InstrumentsStudioView
+            tonicSemitone={effectiveTonic}
+            onActiveInstrumentChange={setStudioInstrument}
+          />
         )}
 
         {activeTab === 'ragas' &&

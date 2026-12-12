@@ -355,93 +355,112 @@ export class InstrumentsEngine {
     const ctx = this.ctx!
     const now = ctx.currentTime
 
+    // Rich solo/chamber bowed string: core sawtooth + subtle detuned second + warm lower-harmonic body
     const osc1 = ctx.createOscillator()
     const osc2 = ctx.createOscillator()
+    const oscWarm = ctx.createOscillator()
     osc1.type = 'sawtooth'
     osc2.type = 'sawtooth'
+    oscWarm.type = 'triangle'
     osc1.frequency.setValueAtTime(freq, now)
     osc2.frequency.setValueAtTime(freq, now)
-    osc2.detune.setValueAtTime(4.5, now)
+    oscWarm.frequency.setValueAtTime(freq, now)
+    osc2.detune.setValueAtTime(4.2, now)
 
     const osc1Gain = ctx.createGain()
     const osc2Gain = ctx.createGain()
-    osc1Gain.gain.value = 0.52
-    osc2Gain.gain.value = 0.26
+    const oscWarmGain = ctx.createGain()
+    osc1Gain.gain.value = 0.44
+    osc2Gain.gain.value = 0.24
+    oscWarmGain.gain.value = 0.28
 
+    // Subtle bow-hair rosin texture on attack
     const bowNoise = ctx.createBufferSource()
     bowNoise.buffer = this.noiseBuffer
     const bowFilter = ctx.createBiquadFilter()
     bowFilter.type = 'bandpass'
-    bowFilter.frequency.value = Math.min(3600, freq * 3)
-    bowFilter.Q.value = 2.2
+    bowFilter.frequency.value = Math.min(3400, freq * 2.8)
+    bowFilter.Q.value = 2.4
     const bowGain = ctx.createGain()
-    bowGain.gain.setValueAtTime(0.055 * velocity, now)
-    bowGain.gain.exponentialRampToValueAtTime(0.012 * velocity, now + 0.18)
+    bowGain.gain.setValueAtTime(0.042 * velocity, now)
+    bowGain.gain.exponentialRampToValueAtTime(0.009 * velocity, now + 0.16)
 
-    const bodyLow = ctx.createBiquadFilter()
-    bodyLow.type = 'peaking'
-    bodyLow.frequency.value = 290
-    bodyLow.Q.value = 2.5
-    bodyLow.gain.value = 5.5
+    // Acoustic Violin Helmholtz + Corpus + Bridge formant EQ
+    const helmholtz = ctx.createBiquadFilter()
+    helmholtz.type = 'peaking'
+    helmholtz.frequency.value = 285
+    helmholtz.Q.value = 2.6
+    helmholtz.gain.value = 6.0
 
-    const bodyDip = ctx.createBiquadFilter()
-    bodyDip.type = 'peaking'
-    bodyDip.frequency.value = 1150
-    bodyDip.Q.value = 1.6
-    bodyDip.gain.value = -4.5
+    const corpus = ctx.createBiquadFilter()
+    corpus.type = 'peaking'
+    corpus.frequency.value = 490
+    corpus.Q.value = 2.0
+    corpus.gain.value = 3.5
+
+    const nasalDip = ctx.createBiquadFilter()
+    nasalDip.type = 'peaking'
+    nasalDip.frequency.value = 1150
+    nasalDip.Q.value = 1.6
+    nasalDip.gain.value = -5.2
 
     const bridge = ctx.createBiquadFilter()
     bridge.type = 'peaking'
-    bridge.frequency.value = 2650
-    bridge.Q.value = 1.9
-    bridge.gain.value = 4.2
+    bridge.frequency.value = 2500
+    bridge.Q.value = 1.8
+    bridge.gain.value = 3.8
 
     const warmth = ctx.createBiquadFilter()
     warmth.type = 'lowpass'
-    warmth.frequency.value = 4200
+    warmth.frequency.value = 3800
     warmth.Q.value = 0.7
 
     const vibLfo = ctx.createOscillator()
     const vibDepth = ctx.createGain()
-    vibLfo.frequency.value = 5.6
+    vibLfo.frequency.value = 5.4
     vibDepth.gain.setValueAtTime(0.5, now)
-    vibDepth.gain.linearRampToValueAtTime(14, now + 0.35)
+    vibDepth.gain.linearRampToValueAtTime(15, now + 0.34)
     vibLfo.connect(vibDepth)
     vibDepth.connect(osc1.detune)
     vibDepth.connect(osc2.detune)
+    vibDepth.connect(oscWarm.detune)
 
     const out = ctx.createGain()
     out.gain.setValueAtTime(0.0001, now)
-    out.gain.linearRampToValueAtTime(0.32 * velocity, now + 0.085)
+    out.gain.linearRampToValueAtTime(0.36 * velocity, now + 0.085)
 
     osc1.connect(osc1Gain)
     osc2.connect(osc2Gain)
-    osc1Gain.connect(bodyLow)
-    osc2Gain.connect(bodyLow)
+    oscWarm.connect(oscWarmGain)
+    osc1Gain.connect(helmholtz)
+    osc2Gain.connect(helmholtz)
+    oscWarmGain.connect(helmholtz)
     bowNoise.connect(bowFilter)
     bowFilter.connect(bowGain)
-    bowGain.connect(bodyLow)
+    bowGain.connect(helmholtz)
 
-    bodyLow.connect(bodyDip)
-    bodyDip.connect(bridge)
+    helmholtz.connect(corpus)
+    corpus.connect(nasalDip)
+    nasalDip.connect(bridge)
     bridge.connect(warmth)
     warmth.connect(out)
-    this.connectToMaster(out, 0.45)
+    this.connectToMaster(out, 0.48)
 
     osc1.start(now)
     osc2.start(now)
+    oscWarm.start(now)
     bowNoise.start(now)
     vibLfo.start(now)
 
     let stopped = false
-    const stop = (releaseSec = 0.22) => {
+    const stop = (releaseSec = 0.24) => {
       if (stopped) return
       stopped = true
       const t = ctx.currentTime
       out.gain.cancelScheduledValues(t)
       out.gain.setValueAtTime(Math.max(0.0001, out.gain.value), t)
       out.gain.exponentialRampToValueAtTime(0.0001, t + releaseSec)
-      ;[osc1, osc2, vibLfo].forEach((n) => {
+      ;[osc1, osc2, oscWarm, vibLfo].forEach((n) => {
         try {
           n.stop(t + releaseSec + 0.03)
         } catch {
@@ -459,12 +478,13 @@ export class InstrumentsEngine {
       const t = ctx.currentTime
       osc1.frequency.setTargetAtTime(newFreq, t, glideSec)
       osc2.frequency.setTargetAtTime(newFreq, t, glideSec)
+      oscWarm.frequency.setTargetAtTime(newFreq, t, glideSec)
     }
 
     const setExpression = (level: number) => {
       const t = ctx.currentTime
-      out.gain.setTargetAtTime(Math.max(0.04, 0.34 * level), t, 0.04)
-      warmth.frequency.setTargetAtTime(2400 + level * 2600, t, 0.05)
+      out.gain.setTargetAtTime(Math.max(0.04, 0.38 * level), t, 0.04)
+      warmth.frequency.setTargetAtTime(2200 + level * 2400, t, 0.05)
     }
 
     return { stop, setFrequency, setExpression, midi, instrument: 'violin' }

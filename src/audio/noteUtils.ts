@@ -48,11 +48,16 @@ export function midiToNoteName(midi: number): string {
   return `${note}${octave}`
 }
 
-export function quantizeMidiToScale(midiFloat: number, scale: ScaleMode, rootNote: number): number {
+export function quantizeMidiToScale(
+  midiFloat: number,
+  scale: ScaleMode,
+  rootNote: number,
+  customIntervals?: number[],
+): number {
   const rounded = Math.round(midiFloat)
-  if (scale === 'chromatic') return rounded
+  if (scale === 'chromatic' && !customIntervals) return rounded
 
-  const intervals = SCALE_INTERVALS[scale]
+  const intervals = customIntervals && customIntervals.length > 0 ? customIntervals : SCALE_INTERVALS[scale]
   let bestMidi = rounded
   let minDistance = Infinity
 
@@ -69,15 +74,21 @@ export function quantizeMidiToScale(midiFloat: number, scale: ScaleMode, rootNot
   return bestMidi
 }
 
-export function getScaleHarmonyMidi(baseMidi: number, intervalSteps: number, scale: ScaleMode, rootNote: number): number {
-  if (scale === 'chromatic') {
+export function getScaleHarmonyMidi(
+  baseMidi: number,
+  intervalSteps: number,
+  scale: ScaleMode,
+  rootNote: number,
+  customIntervals?: number[],
+): number {
+  if (scale === 'chromatic' && !customIntervals) {
     return baseMidi + (intervalSteps === 2 ? 4 : 7)
   }
-  const intervals = SCALE_INTERVALS[scale]
+  const intervals = customIntervals && customIntervals.length > 0 ? customIntervals : SCALE_INTERVALS[scale]
   const basePitchClass = (((baseMidi - rootNote) % 12) + 12) % 12
   let idx = intervals.indexOf(basePitchClass)
   if (idx === -1) {
-    const q = quantizeMidiToScale(baseMidi, scale, rootNote)
+    const q = quantizeMidiToScale(baseMidi, scale, rootNote, intervals)
     idx = intervals.indexOf((((q - rootNote) % 12) + 12) % 12)
     if (idx === -1) idx = 0
   }

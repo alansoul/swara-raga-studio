@@ -1,5 +1,7 @@
 export type SwaraCode = 'S' | 'r' | 'R' | 'g' | 'G' | 'M' | 'm' | 'P' | 'd' | 'D' | 'n' | 'N'
 
+export type SwaraVariant = 'shuddha' | 'komal' | 'tivra' | 'achal'
+
 export type MoodTag =
   | 'peaceful'
   | 'romantic'
@@ -9,20 +11,34 @@ export type MoodTag =
   | 'meditative'
 
 export type PraharWindow =
-  | 'dawn' // 4 AM - 7 AM
-  | 'morning' // 7 AM - 10 AM
-  | 'late-morning' // 10 AM - 1 PM
-  | 'afternoon' // 1 PM - 4 PM
-  | 'twilight' // 4 PM - 7 PM
-  | 'evening' // 7 PM - 10 PM
-  | 'night' // 10 PM - 1 AM
-  | 'midnight' // 1 AM - 4 AM
+  | 'dawn'
+  | 'morning'
+  | 'late-morning'
+  | 'afternoon'
+  | 'twilight'
+  | 'evening'
+  | 'night'
+  | 'midnight'
+
+export type ThaatName =
+  | 'Bilawal Thaat'
+  | 'Kalyan Thaat'
+  | 'Khamaj Thaat'
+  | 'Bhairav Thaat'
+  | 'Kafi Thaat'
+  | 'Asavari Thaat'
+  | 'Todi Thaat'
+  | 'Bhairavi Thaat'
+  | 'Poorvi Thaat'
+  | 'Marwa Thaat'
 
 export interface SwaraInfo {
   semitone: number
   code: SwaraCode
+  baseName: string // Sa, Re, Ga, Ma, Pa, Dha, Ni
   name: string
   shortLabel: string
+  variant: SwaraVariant
   westernRel: string
   description: string
 }
@@ -37,7 +53,7 @@ export interface SongRecommendation {
 export interface RagaDefinition {
   id: string
   name: string
-  thaat: string
+  thaat: ThaatName
   jati: string
   swaras: number[] // semitone offsets 0..11 allowed in this raga
   aaroh: SwaraCode[]
@@ -58,6 +74,7 @@ export interface RagaDefinition {
 export interface RagaMatchResult {
   raga: RagaDefinition
   confidence: number // 0..100
+  longTermStability: number // 0..100 consistency across sustained windows
   matchedSwaras: SwaraCode[]
   unexpectedSwaras: SwaraCode[]
   vadiHit: boolean
@@ -65,11 +82,28 @@ export interface RagaMatchResult {
   reasons: string[]
 }
 
-export interface SwaraEvent {
-  time: number
+export interface NoteSegment {
+  id: number
+  startSec: number
+  endSec: number
+  durationSec: number
+  midi: number
   semitone: number
   code: SwaraCode
-  frequency: number
-  cents: number
-  rms: number
+  swaraName: string
+  variant: SwaraVariant
+  westernNote: string
+  frequencyHz: number
+  confidence: number
+}
+
+export interface SwaraUsageStat {
+  semitone: number
+  code: SwaraCode
+  name: string
+  variant: SwaraVariant
+  totalSec: number
+  percentage: number
+  frameCount: number
+  avgFreqHz: number
 }

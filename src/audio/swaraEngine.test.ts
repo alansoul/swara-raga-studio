@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { RAGAS, getCurrentPrahar } from '../data/ragas'
+import { ALL_THAATS, RAGAS, getCurrentPrahar } from '../data/ragas'
 import type { SwaraCode } from '../types/raga'
 import { getScaleHarmonyMidi, quantizeMidiToScale } from './noteUtils'
-import { identifyRagasFromMidiEvents, midiToSwara, swaraToFrequency } from './ragaClassifier'
+import {
+  extractDetailedNoteReport,
+  identifyRagasFromMidiEvents,
+  midiToSwara,
+  swaraToFrequency,
+} from './ragaClassifier'
 import { detectPitchYIN } from './swaraAudioEngine'
 
 function makeSineWithHarmonics(freq: number, sampleRate = 44100, length = 2048): Float32Array {
@@ -42,7 +47,7 @@ function swarasToMidiEvents(codes: SwaraCode[], tonicSemitone = 0, repeats = 4) 
 }
 
 describe('YIN Pitch Detection Engine', () => {
-  it('detects 440.0 Hz (A4) within +/- 1 Hz with high confidence', () => {
+  it('detects 440.0 Hz (A4) within +/- 1.2 Hz with high confidence', () => {
     const buf = makeSineWithHarmonics(440)
     const res = detectPitchYIN(buf, 44100, 0.01)
     expect(res.frequency).not.toBeNull()
@@ -67,37 +72,41 @@ describe('YIN Pitch Detection Engine', () => {
 
 describe('Swara Mapping, Quantization & Vocal Harmony', () => {
   it('maps MIDI notes relative to any Tonic Sa', () => {
-    expect(midiToSwara(60, 0).code).toBe('S') // C4 on Sa=C
-    expect(midiToSwara(66, 0).code).toBe('m') // F#4 = Tivra Ma' on Sa=C
-    expect(midiToSwara(61, 0).code).toBe('r') // Db4 = Komal Re on Sa=C
-    expect(midiToSwara(62, 2).code).toBe('S') // D4 on Sa=D
-    expect(midiToSwara(69, 2).code).toBe('P') // A4 on Sa=D
-    expect(Math.round(swaraToFrequency('S', 9, 0))).toBe(440) // Sa=A4 -> 440 Hz
+    expect(midiToSwara(60, 0).code).toBe('S')
+    expect(midiToSwara(66, 0).code).toBe('m')
+    expect(midiToSwara(61, 0).code).toBe('r')
+    expect(midiToSwara(62, 2).code).toBe('S')
+    expect(midiToSwara(69, 2).code).toBe('P')
+    expect(Math.round(swaraToFrequency('S', 9, 0))).toBe(440)
   })
 
   it('quantizes pitches and computes diatonic harmonies inside Raga Yaman', () => {
-    // F4 (65) is outside Yaman; nearest allowed in Yaman are E4 (64) and F#4 (66)
     const snapped = quantizeMidiToScale(65.2, 'raga-yaman', 0)
     expect([64, 66]).toContain(snapped)
-
-    // +3rd (2 scale steps) above C4 (60) in Yaman (C D E F# G A B) = E4 (64)
     expect(getScaleHarmonyMidi(60, 2, 'raga-yaman', 0)).toBe(64)
-    // +5th (4 scale steps) above C4 (60) in Yaman = G4 (67)
     expect(getScaleHarmonyMidi(60, 4, 'raga-yaman', 0)).toBe(67)
   })
 })
 
-describe('Raga Identification Classifier', () => {
-  it('identifies Raag Yaman from Pakad & Aaroh/Avroh phrase', () => {
+describe('Raga Identification Classifier & Detailed Note Extractor', () => {
+  it('identifies dominant single Raga across sustained phrases (Yaman, Bhairavi, Poorvi, Marwa, Bhairav, Bhupali, Malkauns, Darbari)', () => {
     const yamanPhrase: SwaraCode[] = ['N', 'R', 'G', 'm', 'D', 'N', 'S', 'N', 'D', 'P', 'm', 'G', 'R', 'S', 'N', 'R', 'G', 'R', 'S', 'P', 'm', 'G', 'R', 'S']
-    const forced = identifyRagasFromMidiEvents(swarasToMidiEvents(yamanPhrase, 0), 0)
-    expect(forced.results[0]?.raga.id).toBe('yaman')
+    const yamanAuto = identifyRagasFromMidiEvents(swarasToMidiEvents(yamanPhrase, 0, 5), 'auto')
+    expect(yamanAuto.results[0]?.raga.id).toBe('yaman')
+    expect(yamanAuto.results[0]?.longTermStability).toBeGreaterThanOrEqual(80)
 
-    const auto = identifyRagasFromMidiEvents(swarasToMidiEvents(yamanPhrase, 0), 'auto')
-    expect(auto.results[0]?.raga.id).toBe('yaman')
-  })
+    const bhairavi = identifyRagasFromMidiEvents(
+      swarasToMidiEvents(['S', 'r', 'g', 'M', 'P', 'd', 'n', 'S', 'M', 'g', 'r', 'S', 'r', 'g', 'M', 'P', 'd', 'P'], 0),
+      0,
+    )
+    expect(bhairavi.results[0]?.raga.id).toBe('bhairavi')
 
-  it('identifies Raag Bhairav, Bhupali, Malkauns, and Darbari Kanada', () => {
+    const marwa = identifyRagasFromMidiEvents(
+      swarasToMidiEvents(['N', 'r', 'G', 'm', 'D', 'N', 'r', 'S', 'D', 'm', 'G', 'r', 'G', 'm', 'D', 'r', 'N', 'D', 'm', 'G', 'r', 'S'], 0),
+      0,
+    )
+    expect(marwa.results[0]?.raga.id).toBe('marwa')
+
     const bhairav = identifyRagasFromMidiEvents(
       swarasToMidiEvents(['S', 'r', 'G', 'M', 'P', 'd', 'N', 'S', 'G', 'M', 'd', 'P', 'G', 'M', 'r', 'S'], 0),
       0,
@@ -122,9 +131,33 @@ describe('Raga Identification Classifier', () => {
     )
     expect(darbari.results[0]?.raga.id).toBe('darbari')
   })
+
+  it('extracts detailed timestamped note segments and Komal/Tivra/Shuddha usage stats', () => {
+    const frames = [
+      { timeSec: 0.0, midi: 60, frequency: 261.6, confidence: 0.95 },
+      { timeSec: 0.1, midi: 60, frequency: 261.8, confidence: 0.96 },
+      { timeSec: 0.2, midi: 66, frequency: 370.0, confidence: 0.94 }, // Tivra Ma'
+      { timeSec: 0.3, midi: 63, frequency: 311.1, confidence: 0.92 }, // Komal Ga
+    ]
+    const report = extractDetailedNoteReport(frames, 0, 0.1)
+    expect(report.segments.length).toBe(3)
+    expect(report.segments[0]?.code).toBe('S')
+    expect(report.segments[1]?.variant).toBe('tivra')
+    expect(report.segments[2]?.variant).toBe('komal')
+    expect(report.swaraStats.length).toBe(3)
+    expect(report.swaraStats[0]?.code).toBe('S')
+  })
 })
 
-describe('Prahar Clock & Raga Dataset Integrity', () => {
+describe('All 10 Hindustani Thaats, Prahar Clock & Raga Dataset Integrity', () => {
+  it('covers all 10 Hindustani Thaats in the Raga catalog', () => {
+    expect(ALL_THAATS.length).toBe(10)
+    const coveredThaats = new Set(RAGAS.map((r) => r.thaat))
+    for (const t of ALL_THAATS) {
+      expect(coveredThaats.has(t.name)).toBe(true)
+    }
+  })
+
   it('maps every hour of the day to its traditional Prahar', () => {
     const makeDate = (h: number) => new Date(2026, 0, 1, h, 0, 0)
     expect(getCurrentPrahar(makeDate(5))).toBe('dawn')
@@ -137,8 +170,8 @@ describe('Prahar Clock & Raga Dataset Integrity', () => {
     expect(getCurrentPrahar(makeDate(2))).toBe('midnight')
   })
 
-  it('has complete metadata and songs for all 14 Ragas', () => {
-    expect(RAGAS.length).toBe(14)
+  it('has complete metadata and songs for all 21 Ragas', () => {
+    expect(RAGAS.length).toBe(21)
     for (const r of RAGAS) {
       expect(r.swaras.length).toBeGreaterThanOrEqual(5)
       expect(r.aaroh.length).toBeGreaterThanOrEqual(5)

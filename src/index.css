@@ -27,6 +27,7 @@
     --accent-soft: rgba(229, 135, 77, 0.14);
   }
 
+  html,
   body {
     font-family: var(--font-sans);
     background-color: var(--bg);

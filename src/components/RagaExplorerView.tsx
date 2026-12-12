@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { Heart, Search } from 'lucide-react'
-import { RAGAS } from '../data/ragas'
-import type { RagaDefinition } from '../types/raga'
+import { ALL_THAATS, RAGAS } from '../data/ragas'
+import type { RagaDefinition, ThaatName } from '../types/raga'
+import { SwaraGlyph } from './SwaraNotation'
 
 interface RagaExplorerViewProps {
   favoriteIds: Set<string>
@@ -10,12 +11,14 @@ interface RagaExplorerViewProps {
 
 export function RagaExplorerView({ favoriteIds, onSelectRaga }: RagaExplorerViewProps) {
   const [query, setQuery] = useState('')
+  const [selectedThaat, setSelectedThaat] = useState<ThaatName | 'all'>('all')
   const [filterSaved, setFilterSaved] = useState(false)
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     return RAGAS.filter((r) => {
       if (filterSaved && !favoriteIds.has(r.id)) return false
+      if (selectedThaat !== 'all' && r.thaat !== selectedThaat) return false
       if (!q) return true
       return (
         r.name.toLowerCase().includes(q) ||
@@ -24,14 +27,16 @@ export function RagaExplorerView({ favoriteIds, onSelectRaga }: RagaExplorerView
         r.timeLabel.toLowerCase().includes(q)
       )
     })
-  }, [query, filterSaved, favoriteIds])
+  }, [query, selectedThaat, filterSaved, favoriteIds])
+
+  const activeThaatInfo = ALL_THAATS.find((t) => t.name === selectedThaat)
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <span className="text-[11px] font-mono-tech uppercase tracking-[0.2em] text-[var(--accent)]">
-            Classical Encyclopedia
+            All 10 Hindustani Thaats · {RAGAS.length} Ragas
           </span>
           <h2 className="font-serif-editorial text-3xl text-[var(--ink)]">Raga Atlas</h2>
         </div>
@@ -61,6 +66,51 @@ export function RagaExplorerView({ favoriteIds, onSelectRaga }: RagaExplorerView
             Saved ({favoriteIds.size})
           </button>
         </div>
+      </div>
+
+      {/* 10 Thaats Filter Pills */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSelectedThaat('all')}
+            className={`rounded-full border px-3 py-1 text-xs font-medium transition cursor-pointer ${
+              selectedThaat === 'all'
+                ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+            }`}
+          >
+            All 10 Thaats ({RAGAS.length})
+          </button>
+          {ALL_THAATS.map((t) => {
+            const count = RAGAS.filter((r) => r.thaat === t.name).length
+            const active = selectedThaat === t.name
+            return (
+              <button
+                key={t.name}
+                type="button"
+                onClick={() => setSelectedThaat(t.name)}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition cursor-pointer ${
+                  active
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                {t.name.replace(' Thaat', '')} ({count})
+              </button>
+            )
+          })}
+        </div>
+
+        {activeThaatInfo && (
+          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-soft)]/70 px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong className="text-[var(--ink)]">{activeThaatInfo.name}:</strong>{' '}
+              <span className="text-[var(--ink-muted)]">{activeThaatInfo.description}</span>
+            </span>
+            <span className="font-mono-tech text-[var(--accent)] font-semibold">{activeThaatInfo.signature}</span>
+          </div>
+        )}
       </div>
 
       <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -93,7 +143,9 @@ export function RagaExplorerView({ favoriteIds, onSelectRaga }: RagaExplorerView
             </div>
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between text-[11px] font-mono-tech text-[var(--ink-muted)]">
-              <span>Vadi: {raga.vadi}</span>
+              <span className="inline-flex items-center gap-1">
+                Vadi: <SwaraGlyph code={raga.vadi} showFullWord />
+              </span>
               <span className="truncate max-w-[165px]">{raga.timeLabel.split('(')[0].trim()}</span>
             </div>
           </button>
@@ -102,7 +154,7 @@ export function RagaExplorerView({ favoriteIds, onSelectRaga }: RagaExplorerView
 
       {filtered.length === 0 && (
         <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center text-sm text-[var(--ink-muted)]">
-          No Ragas match your filter. Clear search or Saved filter to view all {RAGAS.length} Ragas.
+          No Ragas match your filter. Clear search or Thaat filter to view all {RAGAS.length} Ragas.
         </div>
       )}
     </div>
