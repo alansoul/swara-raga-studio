@@ -1,5 +1,31 @@
+import { CacheStorage, DrumMachine, Soundfont, SplendidGrandPiano, type NoteHandle } from 'smplr'
 import type { DrumPiece, InstrumentId } from '../types/studio'
 import { midiToFrequency } from './noteUtils'
+
+export type SampleLoadState = 'idle' | 'loading' | 'ready' | 'fallback'
+
+interface SmplrMelodicInstance {
+  start: (note: { note: number; velocity?: number; detune?: number; loop?: boolean; ampRelease?: number }) => NoteHandle
+  stop?: () => void
+  load?: Promise<unknown>
+}
+
+interface SmplrDrumInstance {
+  start: (note: { note: string; velocity?: number }) => NoteHandle
+  load?: Promise<unknown>
+}
+
+const DRUM_SAMPLE_MAP: Record<DrumPiece, string> = {
+  kick: 'kick',
+  snare: 'snare-m',
+  'hihat-closed': 'hhclosed',
+  'hihat-open': 'hhopen',
+  'tom-high': 'tom-h',
+  'tom-mid': 'tom-m',
+  'tom-floor': 'tom-l',
+  crash: 'crash',
+  ride: 'ride',
+}
 
 interface VoiceHandle {
   stop: (releaseTime?: number) => void
@@ -18,6 +44,13 @@ export class InstrumentsEngine {
   private compressor: DynamicsCompressorNode | null = null
   private outputAnalyser: AnalyserNode | null = null
   private noiseBuffer: AudioBuffer | null = null
+  private samplerBus: GainNode | null = null
+
+  private melodicSamplers = new Map<InstrumentId, SmplrMelodicInstance>()
+  private drumSampler: SmplrDrumInstance | null = null
+  private sampleStatus = new Map<InstrumentId, SampleLoadState>()
+  private statusListeners = new Set<(instrument: InstrumentId, state: SampleLoadState) => void>()
+  private cacheStorage: CacheStorage | null = null
 
   private activeVoices = new Map<string, VoiceHandle>()
   private sustainedNotes = new Set<string>()
@@ -65,11 +98,206 @@ export class InstrumentsEngine {
       this.outputAnalyser.connect(this.ctx.destination)
 
       this.noiseBuffer = this.createNoiseBuffer(this.ctx, 2.0)
+
+      this.samplerBus = this.ctx.createGain()
+      this.samplerBus.gain.value = 1.0
+      this.connectToMaster(this.samplerBus, 0.24)
+      try {
+        this.cacheStorage = CacheStorage('swara-real-samples-v1')
+      } catch {
+        this.cacheStorage = null
+      }
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume()
     }
     return this.ctx
+  }
+
+  public getSampleStatus(instrument: InstrumentId): SampleLoadState {
+    return this.sampleStatus.get(instrument) ?? 'idle'
+  }
+
+  public subscribeSampleStatus(cb: (instrument: InstrumentId, state: SampleLoadState) => void): () => void {
+    this.statusListeners.add(cb)
+    return () => {
+      this.statusListeners.delete(cb)
+    }
+  }
+
+  private setSampleStatus(instrument: InstrumentId, state: SampleLoadState) {
+    this.sampleStatus.set(instrument, state)
+    for (const cb of this.statusListeners) {
+      cb(instrument, state)
+    }
+  }
+
+  public preloadInstrument(instrument: InstrumentId): void {
+    const existing = this.sampleStatus.get(instrument)
+    if (existing === 'loading' || existing === 'ready') return
+    const ctx = this.ensureContext()
+    const destination = this.samplerBus ?? ctx.destination
+    const storage = this.cacheStorage ?? undefined
+    this.setSampleStatus(instrument, 'loading')
+
+    try {
+      if (instrument === 'drums') {
+        const kit = DrumMachine(ctx, {
+          instrument: 'LM-2',
+          destination,
+          volume: 118,
+          ...(storage ? { storage } : {}),
+        })
+        this.drumSampler = kit as unknown as SmplrDrumInstance
+        void kit.load
+          .then(() => this.setSampleStatus('drums', 'ready'))
+          .catch(() => {
+            this.drumSampler = null
+            this.setSampleStatus('drums', 'fallback')
+          })
+        return
+      }
+
+      if (instrument === 'piano') {
+        const piano = SplendidGrandPiano(ctx, {
+          destination,
+          volume: 114,
+          decayTime: 0.42,
+          ...(storage ? { storage } : {}),
+        })
+        this.melodicSamplers.set('piano', piano as unknown as SmplrMelodicInstance)
+        void piano.load
+          .then(() => this.setSampleStatus('piano', 'ready'))
+          .catch(() => {
+            this.melodicSamplers.delete('piano')
+            this.setSampleStatus('piano', 'fallback')
+          })
+        return
+      }
+
+      const sfMap: Record<Exclude<InstrumentId, 'piano' | 'drums'>, { name: string; loop: boolean; vol: number }> = {
+        violin: { name: 'violin', loop: true, vol: 112 },
+        harp: { name: 'orchestral_harp', loop: false, vol: 114 },
+        guitar: { name: 'acoustic_guitar_nylon', loop: false, vol: 116 },
+        flute: { name: 'flute', loop: true, vol: 114 },
+        saxophone: { name: 'alto_sax', loop: true, vol: 110 },
+        harmonium: { name: 'reed_organ', loop: true, vol: 108 },
+      }
+      const cfg = sfMap[instrument]
+      const sf = Soundfont(ctx, {
+        instrument: cfg.name,
+        kit: 'MusyngKite',
+        loadLoopData: cfg.loop,
+        destination,
+        volume: cfg.vol,
+        ...(storage ? { storage } : {}),
+      })
+      this.melodicSamplers.set(instrument, sf as unknown as SmplrMelodicInstance)
+      void sf.load
+        .then(() => this.setSampleStatus(instrument, 'ready'))
+        .catch(() => {
+          this.melodicSamplers.delete(instrument)
+          this.setSampleStatus(instrument, 'fallback')
+        })
+    } catch {
+      this.setSampleStatus(instrument, 'fallback')
+    }
+  }
+
+  private createSampledVoice(
+    instrument: Exclude<InstrumentId, 'drums'>,
+    midi: number,
+    velocity: number,
+    isDrone = false,
+  ): VoiceHandle | null {
+    if (this.sampleStatus.get(instrument) !== 'ready') return null
+    const sampler = this.melodicSamplers.get(instrument)
+    if (!sampler) return null
+
+    const clampedMidi = Math.max(24, Math.min(108, Math.round(midi)))
+    const velMidi = Math.max(18, Math.min(127, Math.round(velocity * 118)))
+    const handles: NoteHandle[] = []
+
+    const sustained = instrument === 'violin' || instrument === 'flute' || instrument === 'saxophone' || instrument === 'harmonium'
+    const release =
+      instrument === 'piano'
+        ? 0.45
+        : instrument === 'harp'
+          ? 0.95
+          : instrument === 'guitar'
+            ? 0.42
+            : instrument === 'harmonium'
+              ? 0.16
+              : 0.24
+
+    try {
+      const main = sampler.start({
+        note: clampedMidi,
+        velocity: velMidi,
+        loop: sustained || isDrone,
+        ampRelease: release,
+      })
+      handles.push(main)
+
+      // Authentic Harmonium double-reed shimmer + Octave Coupler
+      if (instrument === 'harmonium') {
+        const chorus = sampler.start({
+          note: clampedMidi,
+          velocity: Math.max(12, Math.round(velMidi * 0.52)),
+          detune: 5.5,
+          loop: true,
+          ampRelease: release,
+        })
+        handles.push(chorus)
+        if (this.harmoniumCoupler && !isDrone && clampedMidi <= 90) {
+          const oct = sampler.start({
+            note: clampedMidi + 12,
+            velocity: Math.max(12, Math.round(velMidi * 0.42)),
+            detune: -3,
+            loop: true,
+            ampRelease: release,
+          })
+          handles.push(oct)
+        }
+      }
+    } catch {
+      return null
+    }
+
+    const baseFreq = midiToFrequency(clampedMidi)
+    const stop = () => {
+      for (const h of handles) {
+        try {
+          h.stop()
+        } catch {
+          // ignore
+        }
+      }
+    }
+    const setFrequency = (newFreq: number, glideSec = 0.04) => {
+      if (newFreq <= 0 || baseFreq <= 0) return
+      const semis = 12 * Math.log2(newFreq / baseFreq)
+      const clampedSemis = Math.max(-7, Math.min(7, semis))
+      for (const h of handles) {
+        try {
+          h.glideTo(clampedSemis, glideSec)
+        } catch {
+          // ignore
+        }
+      }
+    }
+    const setExpression = (level: number) => {
+      const db = Math.max(-24, Math.min(6, 20 * Math.log10(Math.max(0.08, level))))
+      for (const h of handles) {
+        try {
+          h.fadeTo(db, 0.06)
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    return { stop, setFrequency, setExpression, midi: clampedMidi, instrument }
   }
 
   public getOutputAnalyser(): AnalyserNode | null {
@@ -132,7 +360,10 @@ export class InstrumentsEngine {
     }
     if (this.droneVoices.has(midi)) return
     this.ensureContext()
-    const voice = this.createHarmoniumVoice(midiToFrequency(midi), midi, 0.36, true)
+    this.preloadInstrument('harmonium')
+    const voice =
+      this.createSampledVoice('harmonium', midi, 0.36 * this.bellowsPressure, true) ??
+      this.createHarmoniumVoice(midiToFrequency(midi), midi, 0.36, true)
     this.droneVoices.set(midi, voice)
   }
 
@@ -206,32 +437,37 @@ export class InstrumentsEngine {
     }
 
     const freq = midiToFrequency(Math.max(24, Math.min(108, midi)))
-    let voice: VoiceHandle
+    this.preloadInstrument(instrument)
 
-    switch (instrument) {
-      case 'piano':
-        voice = this.createPianoVoice(freq, midi, velocity)
-        break
-      case 'violin':
-        voice = this.createViolinVoice(freq, midi, velocity)
-        break
-      case 'harp':
-        voice = this.createHarpVoice(freq, midi, velocity)
-        break
-      case 'guitar':
-        voice = this.createGuitarVoice(freq, midi, velocity)
-        break
-      case 'flute':
-        voice = this.createFluteVoice(freq, midi, velocity)
-        break
-      case 'saxophone':
-        voice = this.createSaxophoneVoice(freq, midi, velocity)
-        break
-      case 'harmonium':
-        voice = this.createHarmoniumVoice(freq, midi, velocity * this.bellowsPressure, false)
-        break
-      default:
-        voice = this.createPianoVoice(freq, midi, velocity)
+    const effectiveVelocity = instrument === 'harmonium' ? velocity * this.bellowsPressure : velocity
+    let voice: VoiceHandle | null = this.createSampledVoice(instrument, midi, effectiveVelocity, false)
+
+    if (!voice) {
+      switch (instrument) {
+        case 'piano':
+          voice = this.createPianoVoice(freq, midi, velocity)
+          break
+        case 'violin':
+          voice = this.createViolinVoice(freq, midi, velocity)
+          break
+        case 'harp':
+          voice = this.createHarpVoice(freq, midi, velocity)
+          break
+        case 'guitar':
+          voice = this.createGuitarVoice(freq, midi, velocity)
+          break
+        case 'flute':
+          voice = this.createFluteVoice(freq, midi, velocity)
+          break
+        case 'saxophone':
+          voice = this.createSaxophoneVoice(freq, midi, velocity)
+          break
+        case 'harmonium':
+          voice = this.createHarmoniumVoice(freq, midi, effectiveVelocity, false)
+          break
+        default:
+          voice = this.createPianoVoice(freq, midi, velocity)
+      }
     }
 
     this.activeVoices.set(key, voice)
@@ -946,6 +1182,18 @@ export class InstrumentsEngine {
 
   public triggerDrum(piece: DrumPiece, velocity = 0.9) {
     const ctx = this.ensureContext()
+    this.preloadInstrument('drums')
+    if (this.sampleStatus.get('drums') === 'ready' && this.drumSampler) {
+      try {
+        this.drumSampler.start({
+          note: DRUM_SAMPLE_MAP[piece],
+          velocity: Math.max(20, Math.min(127, Math.round(velocity * 122))),
+        })
+        return
+      } catch {
+        // fall through to acoustic synth fallback
+      }
+    }
     const now = ctx.currentTime
 
     switch (piece) {

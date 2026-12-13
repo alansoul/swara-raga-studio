@@ -3,6 +3,7 @@ import {
   Keyboard,
   Mic,
   MicOff,
+  MonitorSpeaker,
   Music2,
   Sliders,
   Sparkles,
@@ -10,7 +11,7 @@ import {
   Upload,
   Volume2,
 } from 'lucide-react'
-import { instrumentsEngine } from '../../audio/instrumentsEngine'
+import { instrumentsEngine, type SampleLoadState } from '../../audio/instrumentsEngine'
 import {
   INSTRUMENTS,
   KEYBOARD_DRUM_MAP,
@@ -96,6 +97,8 @@ export function InstrumentsStudioView({ tonicSemitone, onActiveInstrumentChange 
   const [songFileUrl, setSongFileUrl] = useState<string | null>(null)
   const [songFileName, setSongFileName] = useState<string | null>(null)
   const [isTrackingSong, setIsTrackingSong] = useState<boolean>(false)
+  const [isTrackingSystem, setIsTrackingSystem] = useState<boolean>(false)
+  const [sampleStates, setSampleStates] = useState<Partial<Record<InstrumentId, SampleLoadState>>>({})
 
   const [manualActiveMidis, setManualActiveMidis] = useState<Set<number>>(() => new Set())
   const [vocalActiveByInst, setVocalActiveByInst] = useState<Partial<Record<InstrumentId, Set<number>>>>({})
@@ -342,6 +345,7 @@ export function InstrumentsStudioView({ tonicSemitone, onActiveInstrumentChange 
   const startMic = async () => {
     setMicError(null)
     setIsTrackingSong(false)
+    setIsTrackingSystem(false)
     autoBufferRef.current = []
     setAutoLocked(false)
     try {
@@ -352,9 +356,37 @@ export function InstrumentsStudioView({ tonicSemitone, onActiveInstrumentChange 
     }
   }
 
+  const startSystemAudio = async () => {
+    setMicError(null)
+    setIsTrackingSong(false)
+    autoBufferRef.current = []
+    setAutoLocked(false)
+    try {
+      const ctx = instrumentsEngine.ensureContext()
+      await vocalTracker.startSystemAudio(
+        ctx,
+        () => settingsRef.current,
+        handleTelemetry,
+        () => {
+          setIsTrackingSystem(false)
+          setTelemetry(INITIAL_TELEMETRY)
+        },
+      )
+      setIsTrackingSystem(true)
+    } catch (err) {
+      setIsTrackingSystem(false)
+      setMicError(
+        err instanceof Error
+          ? err.message
+          : 'Could not capture YouTube / System Audio. Choose a tab and tick "Share tab audio".',
+      )
+    }
+  }
+
   const startDemoVocal = async () => {
     setMicError(null)
     setIsTrackingSong(false)
+    setIsTrackingSystem(false)
     autoBufferRef.current = []
     setAutoLocked(false)
     const ctx = instrumentsEngine.ensureContext()
@@ -363,6 +395,7 @@ export function InstrumentsStudioView({ tonicSemitone, onActiveInstrumentChange 
 
   const startSongFileTracking = async (file: File) => {
     setMicError(null)
+    setIsTrackingSystem(false)
     autoBufferRef.current = []
     setAutoLocked(false)
     if (songFileUrl) URL.revokeObjectURL(songFileUrl)
@@ -385,6 +418,7 @@ export function InstrumentsStudioView({ tonicSemitone, onActiveInstrumentChange 
   const stopTracker = () => {
     vocalTracker.stop()
     setIsTrackingSong(false)
+    setIsTrackingSystem(false)
     setAutoLocked(false)
     if (audioElRef.current && !audioElRef.current.paused) {
       audioElRef.current.pause()
@@ -399,6 +433,22 @@ export function InstrumentsStudioView({ tonicSemitone, onActiveInstrumentChange 
     setVocalActiveByInst({})
     setTelemetry(INITIAL_TELEMETRY)
   }
+
+  useEffect(() => {
+    const unsub = instrumentsEngine.subscribeSampleStatus((inst, state) => {
+      setSampleStates((prev) => ({ ...prev, [inst]: state }))
+    })
+    // Preload currently visible instrument & default armed voices immediately
+    instrumentsEngine.preloadInstrument(activeInstrument)
+    for (const [instId, role] of Object.entries(settings.followRoles)) {
+      if (role !== 'off') {
+        instrumentsEngine.preloadInstrument(instId as InstrumentId)
+      }
+    }
+    return () => {
+      unsub()
+    }
+  }, [activeInstrument, settings.followRoles])
 
   useEffect(() => {
     return () => {
@@ -517,7 +567,7 @@ export function InstrumentsStudioView({ tonicSemitone, onActiveInstrumentChange 
             <input
               ref={songInputRef}
               type="file"
-              accept="audio/*,video/mpeg,video/mp4,.mpeg,.mpg,.mpga,.mp2,.opus,.amr,.3gp,.mp3,.wav,.m4a,.aac,.ogg,.oga,.flac,.webm,.mp4"
+              accept="audio/*,video/*,.mpeg,.mpg,.mpga,.mp2,.opus,.amr,.3gp,.mp3,.wav,.m4a,.aac,.ogg,.oga,.flac,.webm,.mp4,.mkv,.mov"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0]
@@ -526,7 +576,7 @@ export function InstrumentsStudioView({ tonicSemitone, onActiveInstrumentChange 
               }}
             />
 
-            {!telemetry.active || telemetry.isDemo || isTrackingSong ? (
+            {!telemetry.active || telemetry.isDemo || isTrackingSong || isTrackingSystem ? (
               <button
                 type="button"
                 onClick={startMic}
@@ -543,6 +593,27 @@ export function InstrumentsStudioView({ tonicSemitone, onActiveInstrumentChange 
               >
                 <MicOff className="h-3.5 w-3.5" />
                 Stop Mic
+              </button>
+            )}
+
+            {!isTrackingSystem ? (
+              <button
+                type="button"
+                onClick={startSystemAudio}
+                title="Track YouTube Music, Spotify, or System Audio directly"
+                className="inline-flex items-center gap-1.5 rounded-full border border-indigo-500/40 bg-indigo-500/10 px-3.5 py-2 text-xs font-medium text-indigo-700 dark:text-indigo-300 hover:border-indigo-500 transition cursor-pointer"
+              >
+                <MonitorSpeaker className="h-3.5 w-3.5" />
+                YouTube / System
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={stopTracker}
+                className="inline-flex items-center gap-1.5 rounded-full border border-rose-500 bg-rose-500/15 px-3.5 py-2 text-xs font-semibold text-rose-600 dark:text-rose-300 cursor-pointer"
+              >
+                <MonitorSpeaker className="h-3.5 w-3.5" />
+                Stop System Audio
               </button>
             )}
 
@@ -811,9 +882,29 @@ export function InstrumentsStudioView({ tonicSemitone, onActiveInstrumentChange 
       <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 shadow-sm space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border)]">
           <div>
-            <span className="text-[10px] font-mono-tech uppercase tracking-wider text-[var(--ink-muted)]">
-              {currentMeta.family}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-mono-tech uppercase tracking-wider text-[var(--ink-muted)]">
+                {currentMeta.family}
+              </span>
+              {(() => {
+                const st = sampleStates[activeInstrument] ?? instrumentsEngine.getSampleStatus(activeInstrument)
+                if (st === 'ready') {
+                  return (
+                    <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[9px] font-mono-tech font-semibold text-emerald-700 dark:text-emerald-300">
+                      Real Studio Samples Active
+                    </span>
+                  )
+                }
+                if (st === 'loading') {
+                  return (
+                    <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[9px] font-mono-tech text-amber-700 dark:text-amber-300">
+                      Loading Studio Samples…
+                    </span>
+                  )
+                }
+                return null
+              })()}
+            </div>
             <h3 className="font-serif-editorial text-2xl text-[var(--ink)]">{currentMeta.name}</h3>
           </div>
 

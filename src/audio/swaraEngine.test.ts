@@ -14,6 +14,7 @@ import {
   swaraToFrequency,
 } from './ragaClassifier'
 import { detectPitchYIN } from './swaraAudioEngine'
+import { detectLiveSpectralPitch, extractSpectralProfile } from './spectralAnalyzer'
 
 function makeSineWithHarmonics(freq: number, sampleRate = 44100, length = 2048): Float32Array {
   const buf = new Float32Array(length)
@@ -226,5 +227,56 @@ describe('All 10 Hindustani Thaats, Prahar Clock & Raga Dataset Integrity', () =
     const payojiTrack = CURATED_RECORDINGS.find((r) => r.id === 'rec-payoji-unverified-audio')
     expect(payojiTrack?.verifiedStatus).toBe('multi-treatment')
     expect(payojiTrack?.associatedRagaId).toBeUndefined()
+  })
+
+  it('recovers persistent Tanpura drone Sa via HPSS spectral analysis and resists Yaman C->B Bhairavi modal shift', () => {
+    const sr = 16000
+    const len = sr * 4
+    const buf = new Float32Array(len)
+    // Continuous Tanpura drone at D3 (146.83 Hz) + A3 (220 Hz)
+    for (let i = 0; i < len; i++) {
+      const t = i / sr
+      buf[i] = 0.45 * Math.sin(2 * Math.PI * 146.83 * t) + 0.25 * Math.sin(2 * Math.PI * 220.0 * t)
+    }
+    const spec = extractSpectralProfile(buf, sr)
+    const topDronePc = spec.pcDrone.indexOf(Math.max(...spec.pcDrone))
+    expect(topDronePc).toBe(2) // D = semitone 2
+
+    // Reproduce Yaman C with Mandra Ni (B3) below Sa (C4): must stay Raag Yaman (Sa=C), never Bhairavi (Sa=B)
+    const yamanWithMandraNi = [
+      ...Array.from({ length: 50 }, () => ({ midi: 60, weight: 0.9 })), // Sa = C4
+      ...Array.from({ length: 8 }, () => ({ midi: 59, weight: 0.9 })),  // Mandra Ni = B3
+      ...Array.from({ length: 7 }, () => ({ midi: 62, weight: 0.9 })),  // Re = D4
+      ...Array.from({ length: 9 }, () => ({ midi: 64, weight: 0.9 })),  // Ga = E4
+      ...Array.from({ length: 14 }, () => ({ midi: 66, weight: 0.9 })), // Ma' = F#4
+      ...Array.from({ length: 8 }, () => ({ midi: 67, weight: 0.9 })),  // Pa = G4
+      ...Array.from({ length: 4 }, () => ({ midi: 69, weight: 0.9 })),  // Dha = A4
+    ]
+    const yamanRes = identifyRagasFromMidiEvents(yamanWithMandraNi, 'auto')
+    expect(yamanRes.tonicSemitone).toBe(0) // C
+    expect(yamanRes.results[0]?.raga.id).toBe('yaman')
+  })
+
+  it('recovers pitch from mobile-phone speaker overtones when fundamental bass is attenuated', () => {
+    const sr = 48000
+    const fftSize = 4096
+    const binHz = sr / fftSize
+    const freqDb = new Float32Array(fftSize / 2).fill(-100)
+    // Simulate A3 (220 Hz) played on small phone speaker: weak fundamental, strong 2nd/3rd/4th harmonics
+    const setPeak = (hz: number, db: number) => {
+      const b = Math.round(hz / binHz)
+      if (b > 1 && b < freqDb.length - 1) {
+        freqDb[b - 1] = db - 6
+        freqDb[b] = db
+        freqDb[b + 1] = db - 6
+      }
+    }
+    setPeak(220, -52)
+    setPeak(440, -18)
+    setPeak(660, -20)
+    setPeak(880, -28)
+    const est = detectLiveSpectralPitch(freqDb, sr, fftSize)
+    expect(est.frequency).not.toBeNull()
+    expect(Math.abs((est.frequency ?? 0) - 220)).toBeLessThan(8)
   })
 })

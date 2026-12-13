@@ -1,6 +1,7 @@
 import type { VocalTelemetry, VocalTrackerSettings } from '../types/studio'
 import { frequencyToMidiFloat, midiToFrequency, midiToNoteName, quantizeMidiToScale } from './noteUtils'
 import { detectPitchYIN } from './swaraAudioEngine'
+import { detectLiveSpectralPitch } from './spectralAnalyzer'
 
 const DEMO_PHRASE_NOTES = [
   { midi: 60, durMs: 500 },
@@ -23,7 +24,8 @@ export class VocalTrackerController {
   private stream: MediaStream | null = null
   private sourceNode: AudioNode | null = null
   private audioElNodeMap = new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>()
-  private buffer = new Float32Array(2048)
+  private buffer = new Float32Array(4096)
+  private freqDbBuffer = new Float32Array(2048)
   private rafId: number | null = null
   private isDemo = false
   private demoTimer: number | null = null
@@ -70,26 +72,96 @@ export class VocalTrackerController {
     const micSrc = this.ctx.createMediaStreamSource(stream)
     const hp = this.ctx.createBiquadFilter()
     hp.type = 'highpass'
-    hp.frequency.value = 75
+    hp.frequency.value = 95
+    const midPresence = this.ctx.createBiquadFilter()
+    midPresence.type = 'peaking'
+    midPresence.frequency.value = 680
+    midPresence.Q.value = 0.85
+    midPresence.gain.value = 3.5
     const lp = this.ctx.createBiquadFilter()
     lp.type = 'lowpass'
-    lp.frequency.value = 2200
+    lp.frequency.value = 2500
     const comp = this.ctx.createDynamicsCompressor()
-    comp.threshold.value = -26
-    comp.ratio.value = 6
+    comp.threshold.value = -32
+    comp.ratio.value = 7
     comp.attack.value = 0.002
 
     this.sourceNode = comp
     this.analyser = this.ctx.createAnalyser()
-    this.analyser.fftSize = 2048
-    this.analyser.smoothingTimeConstant = 0.0
+    this.analyser.fftSize = 4096
+    this.analyser.smoothingTimeConstant = 0.18
     micSrc.connect(hp)
-    hp.connect(lp)
+    hp.connect(midPresence)
+    midPresence.connect(lp)
     lp.connect(comp)
     comp.connect(this.analyser)
 
     this.buffer = new Float32Array(this.analyser.fftSize)
-    this.startLoop(getSettings, onTelemetry)
+    this.freqDbBuffer = new Float32Array(this.analyser.frequencyBinCount)
+    this.startLoop(getSettings, onTelemetry, true)
+  }
+
+  /**
+   * Direct digital System / Browser Tab Audio Capture (YouTube Music, Spotify, local players)
+   * so armed studio instruments track and harmonize with YouTube live with zero room noise.
+   */
+  public async startSystemAudio(
+    audioCtx: AudioContext,
+    getSettings: () => VocalTrackerSettings,
+    onTelemetry: (t: VocalTelemetry) => void,
+    onStreamEnded?: () => void,
+  ): Promise<void> {
+    this.stop()
+    this.ctx = audioCtx
+    if (this.ctx.state === 'suspended') {
+      await this.ctx.resume()
+    }
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      throw new Error('System / Tab Audio capture requires Chrome or Edge on desktop.')
+    }
+
+    const displayStream = await navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      } as MediaTrackConstraints,
+    })
+
+    const audioTracks = displayStream.getAudioTracks()
+    displayStream.getVideoTracks().forEach((vt) => vt.stop())
+    if (audioTracks.length === 0) {
+      throw new Error('No audio track shared. Select a browser tab (e.g. YouTube) and tick "Share tab audio".')
+    }
+
+    const audioStream = new MediaStream(audioTracks)
+    audioTracks[0].onended = () => {
+      this.stop()
+      onStreamEnded?.()
+    }
+
+    this.stream = audioStream
+    this.isDemo = false
+    const src = this.ctx.createMediaStreamSource(audioStream)
+    const hp = this.ctx.createBiquadFilter()
+    hp.type = 'highpass'
+    hp.frequency.value = 80
+    const lp = this.ctx.createBiquadFilter()
+    lp.type = 'lowpass'
+    lp.frequency.value = 2400
+
+    this.sourceNode = lp
+    this.analyser = this.ctx.createAnalyser()
+    this.analyser.fftSize = 4096
+    this.analyser.smoothingTimeConstant = 0.2
+    src.connect(hp)
+    hp.connect(lp)
+    lp.connect(this.analyser)
+
+    this.buffer = new Float32Array(this.analyser.fftSize)
+    this.freqDbBuffer = new Float32Array(this.analyser.frequencyBinCount)
+    this.startLoop(getSettings, onTelemetry, true)
   }
 
   /**
@@ -136,8 +208,11 @@ export class VocalTrackerController {
     mediaNode.connect(monitor)
     monitor.connect(this.ctx.destination)
 
+    this.analyser.fftSize = 4096
+    this.analyser.smoothingTimeConstant = 0.18
     this.buffer = new Float32Array(this.analyser.fftSize)
-    this.startLoop(getSettings, onTelemetry)
+    this.freqDbBuffer = new Float32Array(this.analyser.frequencyBinCount)
+    this.startLoop(getSettings, onTelemetry, true)
   }
 
   public async startDemoVocal(
@@ -235,12 +310,30 @@ export class VocalTrackerController {
     this.startLoop(getSettings, onTelemetry)
   }
 
-  private startLoop(getSettings: () => VocalTrackerSettings, onTelemetry: (t: VocalTelemetry) => void) {
+  private startLoop(
+    getSettings: () => VocalTrackerSettings,
+    onTelemetry: (t: VocalTelemetry) => void,
+    enableSpectralFallback = false,
+  ) {
     const tick = () => {
       if (!this.analyser || !this.ctx) return
+      if (this.buffer.length !== this.analyser.fftSize) {
+        this.buffer = new Float32Array(this.analyser.fftSize)
+      }
       this.analyser.getFloatTimeDomainData(this.buffer)
       const settings = getSettings()
-      const res = detectPitchYIN(this.buffer, this.ctx.sampleRate, settings.sensitivity)
+      let res = detectPitchYIN(this.buffer, this.ctx.sampleRate, settings.sensitivity)
+
+      if (enableSpectralFallback && (!res.frequency || res.confidence < 0.65) && res.rms >= settings.sensitivity) {
+        if (this.freqDbBuffer.length !== this.analyser.frequencyBinCount) {
+          this.freqDbBuffer = new Float32Array(this.analyser.frequencyBinCount)
+        }
+        this.analyser.getFloatFrequencyData(this.freqDbBuffer)
+        const spec = detectLiveSpectralPitch(this.freqDbBuffer, this.ctx.sampleRate, this.analyser.fftSize)
+        if (spec.frequency && spec.confidence >= 0.64) {
+          res = { frequency: spec.frequency, rms: res.rms, confidence: spec.confidence }
+        }
+      }
 
       const now = performance.now()
       let smoothedFreq: number | null = null

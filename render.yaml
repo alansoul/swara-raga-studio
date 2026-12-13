@@ -1,0 +1,31 @@
+services:
+  # 1. SWARA Real AI & Universal FFmpeg Audio Backend (Render Docker Web Service)
+  - type: web
+    name: swara-ai-backend
+    runtime: docker
+    rootDir: ai-backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: SWARA_ENABLE_MERT
+        value: "false"
+      - key: PORT
+        value: "10000"
+
+  # 2. SWARA Frontend Web Application (Render Static Site)
+  - type: web
+    name: swara-raga-studio
+    runtime: static
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./dist
+    envVars:
+      - key: VITE_AI_BACKEND_URL
+        fromService:
+          type: web
+          name: swara-ai-backend
+          property: hostport
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

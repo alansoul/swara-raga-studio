@@ -6,13 +6,20 @@ import {
   ChevronRight,
   ChevronUp,
   Clock,
+  Cpu,
   Disc3,
+  ExternalLink,
   FileAudio,
+  Globe,
   ListMusic,
+  Loader2,
   Mic,
   MicOff,
+  MonitorSpeaker,
   Pause,
   Play,
+  Settings2,
+  Smartphone,
   Sparkles,
   Upload,
   Volume2,
@@ -22,8 +29,20 @@ import {
   frequencyToNearestMidi,
   identifyRagasFromMidiEvents,
   midiToSwara,
+  type SpectralTonicPrior,
   type TimedPitchFrame,
 } from '../audio/ragaClassifier'
+import {
+  analyzeAudioWithAIBackend,
+  checkAIBackendHealth,
+  getSavedAIBackendUrl,
+  getSavedAudDToken,
+  saveAIBackendUrl,
+  saveAudDToken,
+  verifyMusicOnline,
+  type BackendAIAnalysisResult,
+  type LiveVerificationResponse,
+} from '../services/musicApi'
 import { midiToNoteName } from '../audio/noteUtils'
 import { swaraAudio, type PitchObservation } from '../audio/swaraAudioEngine'
 import { RAGAS, SWARA_CODE_TO_SEMITONE, SWARA_TABLE, WESTERN_ROOTS } from '../data/ragas'
@@ -173,7 +192,8 @@ export function IdentifyView({
   queuedAudioUrl,
   onClearQueuedAudio,
 }: IdentifyViewProps) {
-  const [listenMode, setListenMode] = useState<'idle' | 'mic' | 'track' | 'file'>('idle')
+  const [listenMode, setListenMode] = useState<'idle' | 'mic' | 'system' | 'track' | 'file'>('idle')
+  const [phoneSpeakerBoost, setPhoneSpeakerBoost] = useState<boolean>(true)
   const [activeTrack, setActiveTrack] = useState<RealRagaTrack | null>(null)
   const [fileName, setFileName] = useState<string | null>(null)
   const [fileAudioUrl, setFileAudioUrl] = useState<string | null>(null)
@@ -189,6 +209,15 @@ export function IdentifyView({
   const [liveRms, setLiveRms] = useState<number>(0)
 
   const [capturedFrames, setCapturedFrames] = useState<TimedPitchFrame[]>([])
+  const [spectralPrior, setSpectralPrior] = useState<SpectralTonicPrior | null>(null)
+  const [liveVerification, setLiveVerification] = useState<LiveVerificationResponse | null>(null)
+  const [isVerifyingOnline, setIsVerifyingOnline] = useState<boolean>(false)
+  const [backendAIResult, setBackendAIResult] = useState<BackendAIAnalysisResult | null>(null)
+  const [isRunningDeepAI, setIsRunningDeepAI] = useState<boolean>(false)
+  const [showAISettings, setShowAISettings] = useState<boolean>(false)
+  const [aiBackendUrl, setAiBackendUrl] = useState<string>(() => getSavedAIBackendUrl())
+  const [auddToken, setAuddToken] = useState<string>(() => getSavedAudDToken())
+  const [aiBackendHealth, setAiBackendHealth] = useState<string | null>(null)
   const [showRunners, setShowRunners] = useState<boolean>(false)
   const [showAllSegments, setShowAllSegments] = useState<boolean>(false)
   const [showAllPhrases, setShowAllPhrases] = useState<boolean>(false)
@@ -198,6 +227,8 @@ export function IdentifyView({
   const [trackPage, setTrackPage] = useState<number>(0)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const lastUploadedFileRef = useRef<File | null>(null)
+  const lastVerifiedKeyRef = useRef<string>('')
   const phraseTimersRef = useRef<number[]>([])
   const sessionStartRef = useRef<number>(0)
   const tonicModeRef = useRef(tonicMode)
@@ -208,6 +239,7 @@ export function IdentifyView({
 
   const playQueuedRef = useRef<((track: RealRagaTrack) => Promise<void>) | null>(null)
   const onClearQueuedRef = useRef(onClearQueuedAudio)
+  const verifyFnRef = useRef<((raga?: string, song?: string, includeClip?: boolean) => Promise<void>) | null>(null)
 
   useEffect(() => {
     tonicModeRef.current = tonicMode
@@ -243,8 +275,8 @@ export function IdentifyView({
 
   const analysis = useMemo(() => {
     const midiEvents = capturedFrames.map((f) => ({ midi: f.midi, weight: f.confidence }))
-    return identifyRagasFromMidiEvents(midiEvents, tonicMode)
-  }, [capturedFrames, tonicMode])
+    return identifyRagasFromMidiEvents(midiEvents, tonicMode, spectralPrior)
+  }, [capturedFrames, tonicMode, spectralPrior])
 
   useEffect(() => {
     activeTonicRef.current = analysis.tonicSemitone
@@ -296,7 +328,11 @@ export function IdentifyView({
     phraseTimersRef.current = []
     liveFramesRef.current = []
     lastFlushAtRef.current = 0
+    lastVerifiedKeyRef.current = ''
     setCapturedFrames([])
+    setSpectralPrior(null)
+    setLiveVerification(null)
+    setBackendAIResult(null)
     setShowRunners(false)
     setShowAllSegments(false)
     setShowAllPhrases(false)
@@ -308,25 +344,138 @@ export function IdentifyView({
     sessionStartRef.current = performance.now()
   }
 
+  const runLiveVerificationNow = async (ragaOverride?: string, songOverride?: string, includeLiveClip = false) => {
+    const targetRaga = ragaOverride ?? analysis.results[0]?.raga.name ?? ''
+    const targetSong = songOverride ?? activeTrack?.title ?? fileName ?? ''
+    if (!targetRaga && !targetSong && !includeLiveClip) return
+    setIsVerifyingOnline(true)
+    try {
+      const clip = includeLiveClip ? swaraAudio.getLiveRecordedClip() : null
+      const verified = await verifyMusicOnline({
+        raga: targetRaga,
+        song: targetSong,
+        audioClip: clip,
+      })
+      setLiveVerification(verified)
+    } catch {
+      // keep existing state cleanly
+    } finally {
+      setIsVerifyingOnline(false)
+    }
+  }
+
+  const runDeepAIOnCurrentSource = async () => {
+    const backendUrl = aiBackendUrl.trim()
+    if (!backendUrl) {
+      setShowAISettings(true)
+      setErrorMsg('Connect your Render or Hugging Face Space AI Backend URL below to run Deep MERT-v1-95M & universal FFmpeg AI analysis.')
+      return
+    }
+    setErrorMsg(null)
+    setIsRunningDeepAI(true)
+    try {
+      let blob: Blob | null = null
+      let name = 'live-clip.webm'
+      if (lastUploadedFileRef.current && listenMode === 'file') {
+        blob = lastUploadedFileRef.current
+        name = lastUploadedFileRef.current.name
+      } else if (activeTrack) {
+        const resp = await fetch(activeTrack.url)
+        blob = await resp.blob()
+        name = activeTrack.url.split('/').pop() || `${activeTrack.id}.ogg`
+      } else {
+        blob = swaraAudio.getLiveRecordedClip()
+        name = 'live-capture.webm'
+      }
+      if (!blob) {
+        throw new Error('Play a track, upload a file, or capture live Mic / YouTube audio first.')
+      }
+      const { raw, spectralProfile } = await analyzeAudioWithAIBackend(
+        blob,
+        name,
+        activeTrack?.title ?? fileName ?? '',
+        backendUrl,
+      )
+      setBackendAIResult(raw)
+      setSpectralPrior({
+        pcMel: spectralProfile.pcMel,
+        pcDrone: spectralProfile.pcDrone,
+        yinYield: raw.acoustic.yinYield,
+      })
+      if (raw.acoustic.frames.length > 0 && capturedFrames.length === 0) {
+        setCapturedFrames(raw.acoustic.frames)
+        setFileDurationSec(raw.acoustic.durationSec)
+        setHopSec(raw.acoustic.hopSec)
+      }
+      if (raw.onlineVerification?.wikiRaga || raw.recognizedSong) {
+        setLiveVerification({
+          ok: true,
+          verifiedAt: new Date().toISOString(),
+          recognizedSong: raw.recognizedSong ?? null,
+          wikiRaga: raw.onlineVerification?.wikiRaga ?? null,
+          songReferences: [
+            ...(raw.recognizedSong ? [raw.recognizedSong] : []),
+            ...(raw.onlineVerification?.songReferences ?? []),
+          ],
+          sourceMode: 'ai-backend',
+        })
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Deep AI backend call failed.')
+    } finally {
+      setIsRunningDeepAI(false)
+    }
+  }
+
   const startMic = async () => {
     swaraAudio.stopBuffer()
     setErrorMsg(null)
     setFileName(null)
     setActiveTrack(null)
+    lastUploadedFileRef.current = null
     if (fileAudioUrl && fileAudioUrl.startsWith('blob:')) {
       URL.revokeObjectURL(fileAudioUrl)
     }
     setFileAudioUrl(null)
     resetSessionData()
     try {
-      await swaraAudio.startMicListening(handleObservation)
+      await swaraAudio.startMicListening(handleObservation, { phoneSpeakerBoost })
       setListenMode('mic')
     } catch (err) {
       setListenMode('idle')
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Microphone permission was denied. Upload an audio song or play a real Raga recording below.',
+          : 'Microphone permission was denied. Upload an audio song, capture YouTube/System audio, or play a Raga recording below.',
+      )
+    }
+  }
+
+  const startSystemAudio = async () => {
+    swaraAudio.stopBuffer()
+    setErrorMsg(null)
+    setFileName('System / YouTube Tab Audio')
+    setActiveTrack(null)
+    lastUploadedFileRef.current = null
+    if (fileAudioUrl && fileAudioUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(fileAudioUrl)
+    }
+    setFileAudioUrl(null)
+    resetSessionData()
+    try {
+      await swaraAudio.startSystemAudioListening(handleObservation, () => {
+        setListenMode('idle')
+        setLiveFreq(null)
+        setLiveSwara(null)
+      })
+      setListenMode('system')
+    } catch (err) {
+      setListenMode('idle')
+      setFileName(null)
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Could not capture System / Tab Audio. Choose a browser tab (like YouTube Music) and enable "Share tab audio".',
       )
     }
   }
@@ -335,6 +484,7 @@ export function IdentifyView({
     swaraAudio.stopListening()
     swaraAudio.stopBuffer()
     setErrorMsg(null)
+    lastUploadedFileRef.current = null
     if (fileAudioUrl && fileAudioUrl.startsWith('blob:')) {
       URL.revokeObjectURL(fileAudioUrl)
     }
@@ -346,7 +496,7 @@ export function IdentifyView({
     resetSessionData()
 
     try {
-      const { frames, durationSec, hopSec: usedHop } = await swaraAudio.analyzeAudioUrl(
+      const { frames, durationSec, hopSec: usedHop, spectralProfile, yinYield } = await swaraAudio.analyzeAudioUrl(
         track.url,
         (pct) => setFileProgress(pct),
         (decodedBuf) => {
@@ -359,6 +509,11 @@ export function IdentifyView({
       )
       setFileDurationSec(durationSec)
       setHopSec(usedHop)
+      setSpectralPrior({
+        pcMel: spectralProfile.pcMel,
+        pcDrone: spectralProfile.pcDrone,
+        yinYield,
+      })
       setCapturedFrames(frames)
     } catch (err) {
       swaraAudio.stopBuffer()
@@ -409,6 +564,7 @@ export function IdentifyView({
     stopAll()
     setErrorMsg(null)
     setActiveTrack(null)
+    lastUploadedFileRef.current = file
     if (fileAudioUrl && fileAudioUrl.startsWith('blob:')) {
       URL.revokeObjectURL(fileAudioUrl)
     }
@@ -420,7 +576,7 @@ export function IdentifyView({
     resetSessionData()
 
     try {
-      const { frames, durationSec, hopSec: usedHop } = await swaraAudio.analyzeAudioFile(
+      const { frames, durationSec, hopSec: usedHop, spectralProfile, yinYield } = await swaraAudio.analyzeAudioFile(
         file,
         (pct) => setFileProgress(pct),
         (decodedBuf) => {
@@ -433,6 +589,11 @@ export function IdentifyView({
       )
       setFileDurationSec(durationSec)
       setHopSec(usedHop)
+      setSpectralPrior({
+        pcMel: spectralProfile.pcMel,
+        pcDrone: spectralProfile.pcDrone,
+        yinYield,
+      })
       if (frames.length === 0) {
         setErrorMsg(
           'No clear melodic pitch was detected in this file. Try a track with clearer vocals or melodic instrument.',
@@ -440,19 +601,63 @@ export function IdentifyView({
       }
       setCapturedFrames(frames)
     } catch (err) {
+      // Universal format fallback: if browser decodeAudioData cannot decode an exotic codec (e.g., .amr, .mkv, .mpeg), route to FFmpeg AI backend if configured
+      if (aiBackendUrl.trim()) {
+        try {
+          setFileProgress(45)
+          const { raw, spectralProfile } = await analyzeAudioWithAIBackend(file, file.name, file.name, aiBackendUrl)
+          setBackendAIResult(raw)
+          setFileDurationSec(raw.acoustic.durationSec)
+          setHopSec(raw.acoustic.hopSec)
+          setSpectralPrior({
+            pcMel: spectralProfile.pcMel,
+            pcDrone: spectralProfile.pcDrone,
+            yinYield: raw.acoustic.yinYield,
+          })
+          setCapturedFrames(raw.acoustic.frames)
+          setFileProgress(100)
+          return
+        } catch (backendErr) {
+          setErrorMsg(
+            backendErr instanceof Error
+              ? `Browser & AI backend decode failed: ${backendErr.message}`
+              : 'Could not decode this audio format.',
+          )
+        }
+      } else {
+        setErrorMsg(
+          err instanceof Error
+            ? `Browser could not decode "${file.name}" (${err.message}). Connect the Render / Hugging Face FFmpeg AI Backend below for universal codec support, or drop MP3/WAV/M4A/OGG/MP4/WebM.`
+            : 'Could not decode this audio file in browser.',
+        )
+      }
       setListenMode('idle')
       setFileProgress(0)
-      setErrorMsg(
-        err instanceof Error
-          ? `Could not decode audio: ${err.message}. Please upload a valid MP3, WAV, M4A, OGG, or FLAC track.`
-          : 'Could not decode this audio file. Please upload a valid MP3, WAV, M4A, OGG, or FLAC track.',
-      )
     }
   }
 
   const dominantMatch = analysis.results[0]
   const runnerUps = analysis.results.slice(1, 4)
-  const isListeningMic = listenMode === 'mic'
+  const isListeningLive = listenMode === 'mic' || listenMode === 'system'
+  const dominantRagaId = dominantMatch?.raga.id ?? ''
+  const dominantRagaName = dominantMatch?.raga.name ?? ''
+
+  useEffect(() => {
+    verifyFnRef.current = runLiveVerificationNow
+  })
+
+  // Automatically fetch live authoritative Wikipedia / MusicBrainz / iTunes verification when a file or recording finishes analysis
+  useEffect(() => {
+    if ((listenMode !== 'track' && listenMode !== 'file') || capturedFrames.length === 0 || !dominantRagaId) return
+    const key = `${activeTrack?.id ?? fileName ?? ''}|${dominantRagaId}`
+    if (lastVerifiedKeyRef.current === key) return
+    lastVerifiedKeyRef.current = key
+    const ragaToVerify = activeTrack?.confirmedSourceRagaId
+      ? RAGAS.find((r) => r.id === activeTrack.confirmedSourceRagaId)?.name ?? dominantRagaName
+      : dominantRagaName
+    const songQuery = activeTrack ? activeTrack.title.split('—')[0].trim() : fileName ?? ''
+    void verifyFnRef.current?.(ragaToVerify, songQuery, false)
+  }, [listenMode, capturedFrames.length, dominantRagaId, dominantRagaName, activeTrack, fileName])
 
   const liveSwaraInfo = liveSwara ? SWARA_TABLE.find((s) => s.code === liveSwara) : null
   const totalAnalyzedSec =
@@ -576,54 +781,162 @@ export function IdentifyView({
             </h2>
           </div>
 
-          <label className="flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface-soft)] px-3.5 py-1.5 text-xs">
-            <span className="text-[var(--ink-muted)] font-medium">Tonic (Sa):</span>
-            <select
-              aria-label="Select Tonic Sa"
-              value={tonicMode}
-              onChange={(e) => {
-                const v = e.target.value
-                onChangeTonicMode(v === 'auto' ? 'auto' : Number(v))
-              }}
-              className="bg-transparent font-mono-tech font-semibold text-[var(--ink)] focus:outline-none cursor-pointer"
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface-soft)] px-3.5 py-1.5 text-xs">
+              <span className="text-[var(--ink-muted)] font-medium">Tonic (Sa):</span>
+              <select
+                aria-label="Select Tonic Sa"
+                value={tonicMode}
+                onChange={(e) => {
+                  const v = e.target.value
+                  onChangeTonicMode(v === 'auto' ? 'auto' : Number(v))
+                }}
+                className="bg-transparent font-mono-tech font-semibold text-[var(--ink)] focus:outline-none cursor-pointer"
+              >
+                <option value="auto">Auto-Detect</option>
+                {WESTERN_ROOTS.map((r, idx) => (
+                  <option key={r} value={idx}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <button
+              type="button"
+              onClick={() => setShowAISettings((s) => !s)}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                aiBackendUrl
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-[var(--border)] bg-[var(--surface-soft)] text-[var(--ink-muted)] hover:border-[var(--accent)] hover:text-[var(--ink)]'
+              }`}
             >
-              <option value="auto">Auto-Detect</option>
-              {WESTERN_ROOTS.map((r, idx) => (
-                <option key={r} value={idx}>
-                  {r}
-                </option>
-              ))}
-            </select>
-          </label>
+              <Settings2 className="h-3.5 w-3.5" />
+              {aiBackendUrl ? 'AI Server Connected' : 'AI Server / Song API'}
+            </button>
+          </div>
         </div>
 
-        {/* Center Listening Orb + Upload Dropzone */}
-        <div className="grid gap-5 lg:grid-cols-[1fr_1fr] items-stretch">
-          {/* Mic Listening Column — fixed status height prevents vertical bounce during live external audio */}
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-soft)]/50 p-5 min-h-[250px] flex flex-col items-center justify-center text-center">
-            <div className="relative flex items-center justify-center mb-4">
-              {isListeningMic && (
-                <span className="absolute h-28 w-28 rounded-full border-2 border-[var(--accent)] animate-pulse-ring" />
+        {showAISettings && (
+          <div className="mb-5 rounded-2xl border border-[var(--border)] bg-[var(--surface-soft)]/70 p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-[var(--ink)] inline-flex items-center gap-1.5">
+                <Cpu className="h-3.5 w-3.5 text-[var(--accent)]" />
+                Real AI Backend (Hugging Face Space / Render) &amp; Live Song Recognition API
+              </span>
+              {aiBackendHealth && (
+                <span className="font-mono-tech text-[11px] text-emerald-700 dark:text-emerald-300">{aiBackendHealth}</span>
               )}
-              <button
-                type="button"
-                onClick={isListeningMic ? stopAll : startMic}
-                aria-label={isListeningMic ? 'Stop listening' : 'Listen with microphone'}
-                className={`relative z-10 flex h-20 w-20 items-center justify-center rounded-full border transition-all duration-200 cursor-pointer ${
-                  isListeningMic
-                    ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-[0_12px_36px_rgba(200,100,40,0.38)] scale-105'
-                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--accent)] hover:scale-105'
-                }`}
-              >
-                {isListeningMic ? <MicOff className="h-7 w-7" /> : <Mic className="h-7 w-7" />}
-              </button>
+            </div>
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <label className="space-y-1">
+                <span className="text-[11px] text-[var(--ink-muted)]">Hugging Face Space or Render AI URL (MERT-v1-95M + FFmpeg)</span>
+                <div className="flex gap-1.5">
+                  <input
+                    type="url"
+                    value={aiBackendUrl}
+                    onChange={(e) => setAiBackendUrl(e.target.value)}
+                    placeholder="https://your-space.hf.space or https://swara-ai-backend.onrender.com"
+                    className="flex-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs text-[var(--ink)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const saved = saveAIBackendUrl(aiBackendUrl)
+                      setAiBackendUrl(saved)
+                      if (!saved) {
+                        setAiBackendHealth('Cleared')
+                        return
+                      }
+                      setAiBackendHealth('Checking…')
+                      const st = await checkAIBackendHealth(saved)
+                      setAiBackendHealth(
+                        st.reachable
+                          ? `Online · ${st.mertEnabled ? 'MERT-v1-95M AI' : 'HPSS+FFmpeg AI'}`
+                          : 'Unreachable (check URL / CORS)',
+                      )
+                    }}
+                    className="rounded-xl bg-[var(--accent)] px-3 py-1.5 font-semibold text-white hover:opacity-95 cursor-pointer"
+                  >
+                    Save &amp; Test
+                  </button>
+                </div>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[11px] text-[var(--ink-muted)]">Optional AudD Song Fingerprinting API Token (auto-detects any song)</span>
+                <div className="flex gap-1.5">
+                  <input
+                    type="password"
+                    value={auddToken}
+                    onChange={(e) => setAuddToken(e.target.value)}
+                    placeholder="Optional AudD API token (saved locally in browser)"
+                    className="flex-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs text-[var(--ink)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      saveAudDToken(auddToken)
+                      setAiBackendHealth('AudD token saved locally')
+                    }}
+                    className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 font-semibold text-[var(--ink)] hover:border-[var(--accent)] cursor-pointer"
+                  >
+                    Save
+                  </button>
+                </div>
+              </label>
+            </div>
+          </div>
+        )}
+
+        {/* Center Listening Orb (Mic + Mobile Phone Boost + System / YouTube Audio) + Upload Dropzone */}
+        <div className="grid gap-5 lg:grid-cols-[1fr_1fr] items-stretch">
+          {/* Mic + System/YouTube Listening Column — fixed status height prevents vertical bounce during live external audio */}
+          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-soft)]/50 p-5 min-h-[264px] flex flex-col items-center justify-center text-center">
+            <div className="relative flex items-center justify-center gap-3 mb-3.5">
+              <div className="relative flex items-center justify-center">
+                {listenMode === 'mic' && (
+                  <span className="absolute h-24 w-24 rounded-full border-2 border-[var(--accent)] animate-pulse-ring" />
+                )}
+                <button
+                  type="button"
+                  onClick={listenMode === 'mic' ? stopAll : startMic}
+                  aria-label={listenMode === 'mic' ? 'Stop microphone listening' : 'Listen with microphone or mobile speaker'}
+                  className={`relative z-10 flex h-16 w-16 items-center justify-center rounded-full border transition-all duration-200 cursor-pointer ${
+                    listenMode === 'mic'
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-[0_12px_36px_rgba(200,100,40,0.38)] scale-105'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--accent)] hover:scale-105'
+                  }`}
+                >
+                  {listenMode === 'mic' ? <MicOff className="h-6 w-6" /> : <Mic className="h-6 w-6" />}
+                </button>
+              </div>
+
+              <div className="relative flex items-center justify-center">
+                {listenMode === 'system' && (
+                  <span className="absolute h-24 w-24 rounded-full border-2 border-indigo-500 animate-pulse-ring" />
+                )}
+                <button
+                  type="button"
+                  onClick={listenMode === 'system' ? stopAll : startSystemAudio}
+                  aria-label={listenMode === 'system' ? 'Stop System / YouTube audio capture' : 'Capture System / YouTube Tab Audio'}
+                  title="Capture YouTube Music, Spotify, or System Audio directly with zero room noise"
+                  className={`relative z-10 flex h-16 w-16 items-center justify-center rounded-full border transition-all duration-200 cursor-pointer ${
+                    listenMode === 'system'
+                      ? 'border-indigo-500 bg-indigo-600 text-white shadow-[0_12px_36px_rgba(79,70,229,0.35)] scale-105'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-indigo-500 hover:scale-105'
+                  }`}
+                >
+                  <MonitorSpeaker className="h-6 w-6" />
+                </button>
+              </div>
             </div>
 
-            {isListeningMic ? (
-              <div className="h-[108px] w-full flex flex-col items-center justify-between overflow-hidden">
-                <div className="h-[38px] flex items-center justify-center gap-2">
+            {isListeningLive ? (
+              <div className="h-[112px] w-full flex flex-col items-center justify-between overflow-hidden">
+                <div className="h-[36px] flex items-center justify-center gap-2">
                   <span className="font-serif-editorial text-3xl leading-none text-[var(--accent)]">
-                    {liveSwara ? <SwaraGlyph code={liveSwara} showFullWord /> : 'Listening…'}
+                    {liveSwara ? <SwaraGlyph code={liveSwara} showFullWord /> : listenMode === 'system' ? 'Capturing YouTube / System…' : 'Listening…'}
                   </span>
                   {liveSwaraInfo && (
                     <span className={`rounded-full border px-2 py-0.5 text-[10px] font-mono-tech ${variantBadgeStyle(liveSwaraInfo.variant)}`}>
@@ -635,33 +948,58 @@ export function IdentifyView({
                 <p className="h-[18px] text-xs font-mono-tech text-[var(--ink-muted)] truncate max-w-full">
                   {liveFreq
                     ? `${midiToNoteName(frequencyToNearestMidi(liveFreq).midi)} · ${liveFreq.toFixed(1)} Hz (${liveCents >= 0 ? '+' : ''}${liveCents}¢)`
-                    : 'Waiting for clear melodic note…'}
+                    : listenMode === 'system'
+                      ? 'Waiting for clear melody from YouTube / System Audio…'
+                      : 'Waiting for clear melodic note (Phone Speaker Boost ON)…'}
                 </p>
 
                 <p className="h-[18px] text-[11px] font-mono-tech text-[var(--accent)] truncate max-w-full">
                   {dominantMatch
                     ? `Estimate: ${dominantMatch.raga.name} (${dominantMatch.confidence}%) · Sa=${WESTERN_ROOTS[analysis.tonicSemitone]}`
-                    : 'Sing or play a song near the mic…'}
+                    : 'Sing, play mobile phone audio, or play YouTube Music…'}
                 </p>
 
-                <div className="mx-auto h-1.5 w-36 overflow-hidden rounded-full bg-[var(--surface)]">
-                  <div
-                    style={{ width: `${Math.min(100, Math.round(liveRms * 550))}%` }}
-                    className="h-full rounded-full bg-[var(--accent)] transition-all duration-75"
-                  />
+                <div className="flex items-center justify-center gap-2">
+                  <div className="h-1.5 w-28 overflow-hidden rounded-full bg-[var(--surface)]">
+                    <div
+                      style={{ width: `${Math.min(100, Math.round(liveRms * 550))}%` }}
+                      className="h-full rounded-full bg-[var(--accent)] transition-all duration-75"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void runLiveVerificationNow(dominantMatch?.raga.name, undefined, true)}
+                    disabled={isVerifyingOnline}
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--surface)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer disabled:opacity-50"
+                  >
+                    {isVerifyingOnline ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : <Globe className="h-2.5 w-2.5" />}
+                    Verify Live
+                  </button>
                 </div>
               </div>
             ) : (
-              <div className="h-[108px] flex flex-col items-center justify-center space-y-1">
-                <p className="text-sm font-semibold text-[var(--ink)]">Live Microphone Listen</p>
+              <div className="h-[112px] flex flex-col items-center justify-center space-y-2">
+                <p className="text-sm font-semibold text-[var(--ink)]">Live Mic / Phone &amp; YouTube System Audio</p>
                 <p className="text-xs text-[var(--ink-muted)] max-w-xs">
-                  Sing or play near your mic. Long-time tracking locks onto the single dominant Raga.
+                  Click <strong>Mic</strong> for singing or mobile speakers, or <strong>System Audio</strong> to capture YouTube Music directly.
                 </p>
+                <button
+                  type="button"
+                  onClick={() => setPhoneSpeakerBoost((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10px] font-mono-tech transition cursor-pointer ${
+                    phoneSpeakerBoost
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]'
+                  }`}
+                >
+                  <Smartphone className="h-3 w-3" />
+                  Phone Speaker Boost: {phoneSpeakerBoost ? 'ON' : 'OFF'}
+                </button>
               </div>
             )}
           </div>
 
-          {/* Drag-and-Drop Audio File Upload + Active Real Track Player */}
+          {/* Drag-and-Drop Universal Audio / Video File Upload + Active Real Track Player */}
           <div
             onDragOver={(e) => {
               e.preventDefault()
@@ -683,7 +1021,7 @@ export function IdentifyView({
             <input
               ref={fileInputRef}
               type="file"
-              accept="audio/*,video/mpeg,video/mp4,.mpeg,.mpg,.mpga,.mp2,.opus,.amr,.3gp,.mp3,.wav,.m4a,.aac,.ogg,.oga,.flac,.webm,.mp4"
+              accept="audio/*,video/*,.mpeg,.mpg,.mpga,.mp2,.opus,.amr,.3gp,.mp3,.wav,.m4a,.aac,.ogg,.oga,.flac,.webm,.mp4,.mkv,.mov"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0]
@@ -768,9 +1106,9 @@ export function IdentifyView({
             ) : (
               <div className="space-y-2.5">
                 <div>
-                  <p className="text-sm font-semibold text-[var(--ink)]">Upload Audio Song</p>
+                  <p className="text-sm font-semibold text-[var(--ink)]">Upload Any Audio or Video Song</p>
                   <p className="text-xs text-[var(--ink-muted)]">
-                    Drag &amp; drop or browse MP3, WAV, M4A, OGG, FLAC
+                    Drag &amp; drop or browse MP3, WAV, M4A, MPEG, OPUS, OGG, FLAC, MP4, WebM
                   </p>
                 </div>
                 <button
@@ -1151,6 +1489,252 @@ export function IdentifyView({
                   </div>
                 ))}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Live Online Authoritative Reference (Wikipedia / MusicBrainz / iTunes / Deep AI) & Complete Raga Notes */}
+      {capturedFrames.length > 0 && dominantMatch && (
+        <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-mono-tech uppercase tracking-wider text-[var(--accent)]">
+                <Globe className="h-3 w-3" /> Live Internet Reference &amp; Real AI Verification (Beyond Local Atlas)
+              </span>
+              <h3 className="text-lg font-semibold text-[var(--ink)] mt-0.5">
+                Verified Classical Notes &amp; Live Online Sources
+              </h3>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  void runLiveVerificationNow(
+                    (confirmedSourceRaga ?? dominantMatch.raga).name,
+                    activeTrack ? activeTrack.title.split('—')[0].trim() : fileName ?? '',
+                    isListeningLive,
+                  )
+                }
+                disabled={isVerifyingOnline}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface-soft)] px-3 py-1.5 text-xs font-medium text-[var(--ink)] hover:border-[var(--accent)] transition cursor-pointer disabled:opacity-50"
+              >
+                {isVerifyingOnline ? <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" /> : <Globe className="h-3.5 w-3.5 text-[var(--accent)]" />}
+                {isVerifyingOnline ? 'Verifying Live…' : 'Refresh Live Online Lookup'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void runDeepAIOnCurrentSource()}
+                disabled={isRunningDeepAI}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-white hover:opacity-95 transition cursor-pointer disabled:opacity-50"
+              >
+                {isRunningDeepAI ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Cpu className="h-3.5 w-3.5" />}
+                {isRunningDeepAI ? 'Running Deep AI…' : 'Run Deep MERT AI'}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            {/* Complete Verified Grammar & Full Notes of the Reference Raga */}
+            {(() => {
+              const refRaga = confirmedSourceRaga ?? dominantMatch.raga
+              return (
+                <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-soft)]/50 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="text-[10px] font-mono-tech uppercase tracking-wider text-[var(--ink-muted)]">
+                        {confirmedSourceRaga ? 'Verified Archive Raga Grammar' : 'Predicted Raga Full Reference Notes'}
+                      </span>
+                      <h4 className="font-serif-editorial text-xl text-[var(--ink)]">
+                        {refRaga.name} · {refRaga.thaat}
+                      </h4>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        playNoteSequenceSlowly([
+                          ...refRaga.aaroh.map((code, idx) => ({ code, offset: code === 'S' && idx === refRaga.aaroh.length - 1 ? 1 : 0 })),
+                          ...refRaga.avroh.map((code, idx) => ({ code, offset: code === 'S' && idx === 0 ? 1 : 0 })),
+                        ], 310)
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--surface)] px-3 py-1 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer shrink-0"
+                    >
+                      <Play className="h-3 w-3" /> Hear Aaroh–Avroh
+                    </button>
+                  </div>
+
+                  <div className="space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)] w-14">Aaroh:</span>
+                      <div className="flex flex-wrap gap-1">
+                        {refRaga.aaroh.map((c, idx) => (
+                          <button
+                            key={`aa-${idx}`}
+                            type="button"
+                            onClick={() => swaraAudio.playSwara(c, analysis.tonicSemitone, c === 'S' && idx === refRaga.aaroh.length - 1 ? 1 : 0, 0.45)}
+                            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 hover:border-[var(--accent)] cursor-pointer"
+                          >
+                            <SwaraGlyph code={c} octave={c === 'S' && idx === refRaga.aaroh.length - 1 ? 'taar' : 'madhya'} />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)] w-14">Avroh:</span>
+                      <div className="flex flex-wrap gap-1">
+                        {refRaga.avroh.map((c, idx) => (
+                          <button
+                            key={`av-${idx}`}
+                            type="button"
+                            onClick={() => swaraAudio.playSwara(c, analysis.tonicSemitone, c === 'S' && idx === 0 ? 1 : 0, 0.45)}
+                            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 hover:border-[var(--accent)] cursor-pointer"
+                          >
+                            <SwaraGlyph code={c} octave={c === 'S' && idx === 0 ? 'taar' : 'madhya'} />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono-tech text-[10px] uppercase text-[var(--ink-muted)] w-14">Pakad:</span>
+                      <div className="flex flex-wrap gap-1">
+                        {refRaga.pakad.map((c, idx) => (
+                          <span key={`pk-${idx}`} className="rounded-lg border border-[var(--border)]/70 bg-[var(--surface)]/80 px-1.5 py-0.5">
+                            <SwaraGlyph code={c} />
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono-tech text-[var(--ink-muted)]">
+                      <span>Vadi: <strong className="text-[var(--ink)]"><SwaraGlyph code={refRaga.vadi} showFullWord /></strong></span>
+                      <span>·</span>
+                      <span>Samvadi: <strong className="text-[var(--ink)]"><SwaraGlyph code={refRaga.samvadi} showFullWord /></strong></span>
+                      <span>·</span>
+                      <span>Jati: <strong className="text-[var(--ink)]">{refRaga.jati}</strong></span>
+                    </div>
+                  </div>
+                </div>
+              )
+            })()}
+
+            {/* Live Wikipedia / MusicBrainz / iTunes / Deep MERT AI Column */}
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-soft)]/50 p-4 space-y-3">
+              {backendAIResult?.neuralAI && (
+                <div className="rounded-xl border border-indigo-500/35 bg-indigo-500/10 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-mono-tech uppercase tracking-wider text-indigo-700 dark:text-indigo-300 font-semibold">
+                      Deep Learning AI · {backendAIResult.neuralAI.model}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {backendAIResult.neuralAI.topPredictions.map((p) => (
+                      <span
+                        key={p.raga}
+                        className="rounded-full border border-indigo-500/30 bg-[var(--surface)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--ink)]"
+                      >
+                        {p.raga} ({p.confidence}%)
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {liveVerification?.wikiRaga ? (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-mono-tech uppercase tracking-wider text-emerald-700 dark:text-emerald-300 font-semibold">
+                      Live Wikipedia Verified Reference ({liveVerification.wikiRaga.tradition ?? 'Classical'})
+                    </span>
+                    <a
+                      href={liveVerification.wikiRaga.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                    >
+                      Open Source <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                  <p className="text-xs text-[var(--ink)] font-semibold">{liveVerification.wikiRaga.title}</p>
+                  <p className="text-[11px] text-[var(--ink-muted)] leading-relaxed line-clamp-3">
+                    {liveVerification.wikiRaga.summary}
+                  </p>
+                  <div className="flex flex-wrap gap-1.5 pt-1 text-[10px] font-mono-tech">
+                    {liveVerification.wikiRaga.thaat && (
+                      <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[var(--ink)]">
+                        Thaat: {liveVerification.wikiRaga.thaat}
+                      </span>
+                    )}
+                    {liveVerification.wikiRaga.aaroh && (
+                      <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[var(--ink)]">
+                        Aaroh: {liveVerification.wikiRaga.aaroh}
+                      </span>
+                    )}
+                    {liveVerification.wikiRaga.avroh && (
+                      <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[var(--ink)]">
+                        Avroh: {liveVerification.wikiRaga.avroh}
+                      </span>
+                    )}
+                    {liveVerification.wikiRaga.time && (
+                      <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[var(--ink)]">
+                        Time: {liveVerification.wikiRaga.time}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-[var(--ink-muted)]">
+                  {isVerifyingOnline
+                    ? 'Querying Wikipedia, MusicBrainz & iTunes live for authoritative Raga & song verification…'
+                    : 'Click "Refresh Live Online Lookup" to verify this Raga & recording against live online music encyclopedias.'}
+                </p>
+              )}
+
+              {liveVerification && liveVerification.songReferences.length > 0 && (
+                <div className="pt-2 border-t border-[var(--border)] space-y-1.5">
+                  <span className="text-[10px] font-mono-tech uppercase tracking-wider text-[var(--ink-muted)]">
+                    Live Song &amp; Recording References (Internet API)
+                  </span>
+                  <div className="space-y-1">
+                    {liveVerification.songReferences.slice(0, 3).map((ref, idx) => (
+                      <div
+                        key={`${ref.source}-${idx}`}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-[11px]"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-[var(--ink)] truncate block">
+                            {ref.title} · <span className="font-normal text-[var(--ink-muted)]">{ref.artist}</span>
+                          </span>
+                          {ref.documentedRagas && ref.documentedRagas.length > 0 && (
+                            <span className="text-[10px] font-mono-tech text-[var(--accent)]">
+                              Documented Raga mention: {ref.documentedRagas.join(', ')}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="rounded-full bg-[var(--surface-soft)] px-2 py-0.5 text-[9px] font-mono-tech uppercase text-[var(--ink-muted)]">
+                            {ref.source}
+                          </span>
+                          {ref.url && (
+                            <a
+                              href={ref.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-[var(--accent)] hover:underline"
+                              aria-label={`Open ${ref.source} link`}
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

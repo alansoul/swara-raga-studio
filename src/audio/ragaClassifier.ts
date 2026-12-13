@@ -110,6 +110,20 @@ function buildDirectionalPairs(codes: SwaraCode[]): Set<string> {
   return pairs
 }
 
+const MIXED_SWARA_PAIRS: ReadonlyArray<readonly [number, number]> = [
+  [1, 2],
+  [3, 4],
+  [5, 6],
+  [8, 9],
+  [10, 11],
+]
+
+export interface SpectralTonicPrior {
+  pcMel: number[]
+  pcDrone: number[]
+  yinYield?: number
+}
+
 function scoreRagaForHistogram(
   raga: RagaDefinition,
   histogram: number[],
@@ -140,8 +154,8 @@ function scoreRagaForHistogram(
   // 1. Scale fit (42 pts max, penalizing sustained varjit/forbidden swaras)
   const scaleScore = Math.max(0, inScaleWeight * 42 - offScaleWeight * 38)
 
-  // 2. Coverage, Jati specificity & Superset Parsimony (18 pts max)
-  // Core swaras (>=3.2%, or >=4.5% for 8+ note mixed ragas) earn full credit so wide chromatic ragas like Pilu/Bihagda don't win over noise glides
+  // 2. Coverage, Jati specificity & Mixed-Swara Parsimony (18 pts max)
+  // Core swaras (>=3.2%, or >=4.5% for 8+ note mixed ragas) earn full credit so wide chromatic ragas don't win over noise glides
   const coreThresh = raga.swaras.length >= 8 ? 0.045 : 0.032
   let effectiveCovered = 0
   let missingEssential = 0
@@ -154,13 +168,24 @@ function scoreRagaForHistogram(
   const matchedFraction = effectiveCovered / Math.max(1, raga.swaras.length)
   const supersetPenalty =
     raga.swaras.length >= 6 && missingEssential > 0 ? Math.min(14, missingEssential * 4.2) : 0
+  // Mixed-swara parsimony: 8+ note mixed ragas claiming BOTH variants (e.g. Ga_ & Ga) must show genuine energy on the secondary variant
+  let mixedPairPenalty = 0
+  if (raga.swaras.length >= 8) {
+    for (const [a, b] of MIXED_SWARA_PAIRS) {
+      if (allowedSet.has(a) && allowedSet.has(b)) {
+        const lo = Math.min(histogram[a] || 0, histogram[b] || 0)
+        const hi = Math.max(histogram[a] || 0, histogram[b] || 0)
+        if (lo < 0.042 || lo < hi * 0.22) mixedPairPenalty += 6.5
+      }
+    }
+  }
   const audavNoisePenalty =
     raga.swaras.length <= 5 && offScaleWeight >= 0.08
       ? Math.min(18, offScaleWeight * 85)
       : 0
   const coverageScore = Math.max(
     0,
-    matchedFraction * 18 - supersetPenalty - audavNoisePenalty,
+    matchedFraction * 18 - supersetPenalty - mixedPairPenalty - audavNoisePenalty,
   )
 
   // 3. Vadi, Samvadi & Nyas resting note prominence (17 pts max)
@@ -309,13 +334,14 @@ function computeWindowStability(
 export function identifyRagasFromMidiEvents(
   midiEvents: Array<{ midi: number; weight?: number }>,
   forcedTonic: number | 'auto',
+  spectralPrior?: SpectralTonicPrior | null,
 ): {
   tonicSemitone: number
   histogram: number[]
   swaraSequence: SwaraCode[]
   results: RagaMatchResult[]
 } {
-  if (midiEvents.length === 0) {
+  if (midiEvents.length === 0 && !spectralPrior) {
     return {
       tonicSemitone: forcedTonic === 'auto' ? 0 : forcedTonic,
       histogram: new Array(12).fill(0),
@@ -346,6 +372,15 @@ export function identifyRagasFromMidiEvents(
     tailPcCounts[pc] += 1
   }
 
+  // Adaptive blend weight: trust YIN strongly when voiced yield is clean; blend HPSS chroma on dense polyphonic ensembles
+  const yinYield = spectralPrior?.yinYield ?? 0.65
+  const specWeight = spectralPrior
+    ? midiEvents.length < 15
+      ? 0.85
+      : Math.max(0.18, Math.min(0.56, 0.66 - yinYield * 0.68))
+    : 0
+
+  const coreIds = new Set(CORE_RAGAS.map((c) => c.id))
   let bestTonic = candidateTonics[0]
   let bestTopScore = -1
   let bestHistogram = new Array(12).fill(0)
@@ -365,18 +400,25 @@ export function identifyRagasFromMidiEvents(
       seq.push(code)
     }
 
-    const histogram = rawCounts.map((c) => (totalWeight > 0 ? c / totalWeight : 0))
+    const yinHist = rawCounts.map((c) => (totalWeight > 0 ? c / totalWeight : 0))
+    const histogram =
+      spectralPrior && specWeight > 0
+        ? Array.from({ length: 12 }, (_, s) => {
+            const pc = (tonic + s) % 12
+            return yinHist[s] * (1 - specWeight) + (spectralPrior.pcMel[pc] ?? 0) * specWeight
+          })
+        : yinHist
+
     const contour = extractContourFeatures(midiEvents, tonic)
     const stabilityMap = computeWindowStability(midiEvents, tonic)
 
-    const coreIds = new Set(CORE_RAGAS.map((c) => c.id))
     const scored = RAGAS.map((r) => {
       const stab = stabilityMap.get(r.id) ?? 100
       return scoreRagaForHistogram(r, histogram, seq, stab, contour)
     }).sort((a, b) => {
-      // Rank primarily by full-duration tonal & Pakad confidence, with small long-term stability & core-raga tie-breakers
-      const coreBonusA = coreIds.has(a.raga.id) ? 1.5 : 0
-      const coreBonusB = coreIds.has(b.raga.id) ? 1.5 : 0
+      // Rank primarily by full-duration tonal & Pakad confidence, with modest long-term stability & canonical-raga tie-breakers
+      const coreBonusA = coreIds.has(a.raga.id) ? 2.8 : 0
+      const coreBonusB = coreIds.has(b.raga.id) ? 2.8 : 0
       const scoreA = a.confidence * 0.94 + a.longTermStability * 0.06 + coreBonusA
       const scoreB = b.confidence * 0.94 + b.longTermStability * 0.06 + coreBonusB
       return scoreB - scoreA
@@ -384,22 +426,41 @@ export function identifyRagasFromMidiEvents(
 
     const topResult = scored[0]
     const topSupportsPa = !topResult || topResult.raga.swaras.includes(7)
-    const bassAnchorScore = totalBass > 0 ? (bassPcWeights[tonic] / totalBass) * 26 : 0
+    const bassAnchorScore = totalBass > 0 ? (bassPcWeights[tonic] / totalBass) * 18 : 0
     const cadenceAnchorScore = (tailPcCounts[tonic] / Math.max(1, tailEvents.length)) * 10
-    // Use Sa-Pa fifth pair only for Pa-permitted Ragas; use Sa-Ma (Shadja-Madhyam Bhava) for Pa-omitted Ragas like Malkauns/Sohini/Marwa
+
+    // Persistent Tanpura/Chikari spectral drone anchor (recovers true Sa on ensembles & prevents Yaman C->B Bhairavi shift)
+    const droneSa = spectralPrior ? spectralPrior.pcDrone[tonic] ?? 0 : 0
+    const dronePa = spectralPrior ? spectralPrior.pcDrone[(tonic + 7) % 12] ?? 0 : 0
+    const droneMa = spectralPrior ? spectralPrior.pcDrone[(tonic + 5) % 12] ?? 0 : 0
+    const droneAnchorScore = spectralPrior
+      ? droneSa * 56 +
+        (topSupportsPa
+          ? Math.min(droneSa, dronePa) * 24 + dronePa * 8
+          : Math.min(droneSa, droneMa) * 34 + droneMa * 14)
+      : 0
+
+    // Symmetric Sa-Pa (Pa-permitted) vs Sa-Ma (Pa-omitted, e.g. Malkauns/Sohini/Marwa) harmonic anchoring
     const anchorPairBonus = topSupportsPa
-      ? histogram[7] * 14 + Math.min(histogram[0], histogram[7]) * 40
-      : Math.min(histogram[0], histogram[5]) * 26
+      ? histogram[7] * 12 + Math.min(histogram[0], histogram[7]) * 34
+      : histogram[5] * 12 + Math.min(histogram[0], histogram[5]) * 36
+
     const maxNonTonic = Math.max(...histogram.slice(1))
-    const weakTonicPenalty =
-      histogram[0] < maxNonTonic * 0.4 ? (maxNonTonic - histogram[0]) * 55 : 0
+    // Protect dominant pitch class from being displaced by a weak lower leading tone (e.g. Mandra Ni in Yaman)
+    const isWeakTonic = histogram[0] < maxNonTonic * 0.42 && droneSa < 0.16
+    const weakTonicPenalty = isWeakTonic ? (maxNonTonic - histogram[0]) * 68 : 0
+    // Award Pakad disambiguation credit only when tonic Sa is genuinely supported (blocks shifted modal false positives like Yaman C->B Bhairavi)
+    const boundedPakadBonus = !isWeakTonic && topResult ? Math.min(18, topResult.pakadMatches * 2.6) : 0
+
     const saPaBonus =
-      histogram[0] * 44 +
+      histogram[0] * 46 +
       anchorPairBonus +
       bassAnchorScore +
-      cadenceAnchorScore -
+      cadenceAnchorScore +
+      droneAnchorScore -
       weakTonicPenalty +
-      (topResult ? topResult.pakadMatches * 3 + topResult.longTermStability * 0.06 : 0)
+      boundedPakadBonus +
+      (topResult ? topResult.longTermStability * 0.06 : 0)
     const effectiveTop = (topResult?.confidence ?? 0) + saPaBonus
 
     if (effectiveTop > bestTopScore) {

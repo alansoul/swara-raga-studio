@@ -4,6 +4,19 @@ import {
   swaraToFrequency,
   type TimedPitchFrame,
 } from './ragaClassifier'
+import {
+  detectLiveSpectralPitch,
+  extractSpectralProfile,
+  type SpectralProfile,
+} from './spectralAnalyzer'
+
+export interface AudioAnalysisBundle {
+  frames: TimedPitchFrame[]
+  durationSec: number
+  hopSec: number
+  spectralProfile: SpectralProfile
+  yinYield: number
+}
 
 export interface PitchObservation {
   frequency: number | null
@@ -111,9 +124,13 @@ export class SwaraAudioEngine {
   private sourceNode: MediaStreamAudioSourceNode | null = null
   private micFilterChain: AudioNode[] = []
   private rafId: number | null = null
-  private buffer = new Float32Array(2048)
+  private buffer = new Float32Array(4096)
+  private freqDbBuffer = new Float32Array(2048)
   private freqHistory: number[] = []
   private smoothedFreq: number | null = null
+  private mediaRecorder: MediaRecorder | null = null
+  private recordedChunks: Blob[] = []
+  private recordedMimeType = 'audio/webm'
 
   private tanpuraNodes: { stop: () => void } | null = null
   private demoNodes: { stop: () => void } | null = null
@@ -243,7 +260,7 @@ export class SwaraAudioEngine {
     url: string,
     onProgress?: (pct: number) => void,
     onDecoded?: (buffer: AudioBuffer) => void,
-  ): Promise<{ frames: TimedPitchFrame[]; durationSec: number; hopSec: number }> {
+  ): Promise<AudioAnalysisBundle> {
     const res = await fetch(url)
     if (!res.ok) throw new Error(`Failed to load audio track (${res.status})`)
     const arrayBuffer = await res.arrayBuffer()
@@ -254,7 +271,7 @@ export class SwaraAudioEngine {
     file: File,
     onProgress?: (pct: number) => void,
     onDecoded?: (buffer: AudioBuffer) => void,
-  ): Promise<{ frames: TimedPitchFrame[]; durationSec: number; hopSec: number }> {
+  ): Promise<AudioAnalysisBundle> {
     const arrayBuffer = await file.arrayBuffer()
     return this.analyzeArrayBuffer(arrayBuffer, onProgress, onDecoded)
   }
@@ -263,7 +280,7 @@ export class SwaraAudioEngine {
     arrayBuffer: ArrayBuffer,
     onProgress?: (pct: number) => void,
     onDecoded?: (buffer: AudioBuffer) => void,
-  ): Promise<{ frames: TimedPitchFrame[]; durationSec: number; hopSec: number }> {
+  ): Promise<AudioAnalysisBundle> {
     const ctx = this.ensureContext()
     const audioBuffer = await ctx.decodeAudioData(arrayBuffer)
     onDecoded?.(audioBuffer)
@@ -337,29 +354,17 @@ export class SwaraAudioEngine {
         })
       }
       if (step % 28 === 0) {
-        onProgress?.(Math.min(99, Math.round((step / totalSteps) * 100)))
+        onProgress?.(Math.min(92, Math.round((step / totalSteps) * 92)))
         await new Promise((r) => setTimeout(r, 0))
       }
     }
 
-    // Estimate global microtonal tuning offset (handles non-A440Hz & older shellac recordings cleanly so Swaras don't split 50/50 across Komal/Shuddha)
-    const centBins = new Float32Array(20) // 20 x 5-cent bins covering [-50, +50)
-    for (const c of rawCandidates) {
-      const dev = ((c.midiFloat - Math.round(c.midiFloat)) * 100 + 50) % 100
-      const bin = Math.min(19, Math.max(0, Math.floor(dev / 5)))
-      centBins[bin] += c.confidence
-    }
-    let bestBin = 10
-    let bestWeight = -1
-    for (let b = 0; b < 20; b++) {
-      // Smooth over +/-1 adjacent 5-cent bin
-      const w = centBins[(b + 19) % 20] * 0.5 + centBins[b] + centBins[(b + 1) % 20] * 0.5
-      if (w > bestWeight) {
-        bestWeight = w
-        bestBin = b
-      }
-    }
-    const tuningOffsetSemitones = ((bestBin * 5 + 2.5) - 50) / 100
+    onProgress?.(95)
+    await new Promise((r) => setTimeout(r, 0))
+
+    // Run HPSS Spectral + Persistent Tanpura Drone profile extraction (recovers true tonic Sa & microtonal tuning)
+    const spectralProfile = extractSpectralProfile(mono, sampleRate)
+    const tuningOffsetSemitones = spectralProfile.tuneSemis
 
     // Reject single-frame octave/noise spikes (>13 semitones from both immediate neighbors) & align to calibrated tuning
     const frames: TimedPitchFrame[] = []
@@ -380,11 +385,50 @@ export class SwaraAudioEngine {
       })
     }
 
+    const yinYield = totalSteps > 0 ? frames.length / totalSteps : 0
     onProgress?.(100)
-    return { frames, durationSec: audioBuffer.duration, hopSec }
+    return { frames, durationSec: audioBuffer.duration, hopSec, spectralProfile, yinYield }
   }
 
-  public async startMicListening(onObservation: (obs: PitchObservation) => void): Promise<void> {
+  private attachLiveRecorder(stream: MediaStream) {
+    this.recordedChunks = []
+    if (typeof MediaRecorder === 'undefined') return
+    try {
+      const audioTracks = stream.getAudioTracks()
+      if (audioTracks.length === 0) return
+      const audioOnly = new MediaStream(audioTracks)
+      const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : ''
+      const rec = mime ? new MediaRecorder(audioOnly, { mimeType: mime }) : new MediaRecorder(audioOnly)
+      this.recordedMimeType = rec.mimeType || mime || 'audio/webm'
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          this.recordedChunks.push(ev.data)
+          // Keep ~16 seconds rolling window (16 x 1s chunks)
+          if (this.recordedChunks.length > 16) {
+            this.recordedChunks.shift()
+          }
+        }
+      }
+      rec.start(1000)
+      this.mediaRecorder = rec
+    } catch {
+      this.mediaRecorder = null
+    }
+  }
+
+  public getLiveRecordedClip(): Blob | null {
+    if (this.recordedChunks.length === 0) return null
+    return new Blob(this.recordedChunks, { type: this.recordedMimeType })
+  }
+
+  public async startMicListening(
+    onObservation: (obs: PitchObservation) => void,
+    options?: { phoneSpeakerBoost?: boolean },
+  ): Promise<void> {
     this.stopListening()
     const ctx = this.ensureContext()
     const stream = await navigator.mediaDevices.getUserMedia({
@@ -397,41 +441,117 @@ export class SwaraAudioEngine {
       } as MediaTrackConstraints,
     })
 
+    const phoneBoost = options?.phoneSpeakerBoost ?? true
     this.stream = stream
+    this.attachLiveRecorder(stream)
     this.sourceNode = ctx.createMediaStreamSource(stream)
 
-    // External audio conditioning: strip rumble/hum (<75 Hz), soften room hiss (>2200 Hz), boost quiet external speakers
+    // External & Mobile Phone Speaker conditioning: strip room hum, lift vocal/melody midrange, gently compress quiet speakers
     const hp = ctx.createBiquadFilter()
     hp.type = 'highpass'
-    hp.frequency.value = 75
+    hp.frequency.value = phoneBoost ? 105 : 75
     hp.Q.value = 0.7
+
+    const midPresence = ctx.createBiquadFilter()
+    midPresence.type = 'peaking'
+    midPresence.frequency.value = 680
+    midPresence.Q.value = 0.85
+    midPresence.gain.value = phoneBoost ? 4.5 : 1.5
 
     const lp = ctx.createBiquadFilter()
     lp.type = 'lowpass'
-    lp.frequency.value = 2200
+    lp.frequency.value = 2600
     lp.Q.value = 0.7
 
     const micComp = ctx.createDynamicsCompressor()
-    micComp.threshold.value = -26
-    micComp.knee.value = 12
-    micComp.ratio.value = 6
+    micComp.threshold.value = phoneBoost ? -34 : -26
+    micComp.knee.value = 14
+    micComp.ratio.value = phoneBoost ? 8 : 6
     micComp.attack.value = 0.002
     micComp.release.value = 0.12
 
     this.analyser = ctx.createAnalyser()
-    this.analyser.fftSize = 2048
-    this.analyser.smoothingTimeConstant = 0
+    this.analyser.fftSize = 4096
+    this.analyser.smoothingTimeConstant = 0.2
 
     this.sourceNode.connect(hp)
-    hp.connect(lp)
+    hp.connect(midPresence)
+    midPresence.connect(lp)
     lp.connect(micComp)
     micComp.connect(this.analyser)
-    this.micFilterChain = [hp, lp, micComp]
-    this.buffer = new Float32Array(2048)
+    this.micFilterChain = [hp, midPresence, lp, micComp]
+    this.buffer = new Float32Array(4096)
+    this.freqDbBuffer = new Float32Array(this.analyser.frequencyBinCount)
     this.freqHistory = []
     this.smoothedFreq = null
 
-    this.runLoop(onObservation, 0.0065)
+    this.runLoop(onObservation, phoneBoost ? 0.0038 : 0.0065, true)
+  }
+
+  /**
+   * Direct digital System / Browser Tab Audio Capture (YouTube Music, Spotify, local players).
+   * Uses getDisplayMedia audio stream with zero room noise or mic echo.
+   */
+  public async startSystemAudioListening(
+    onObservation: (obs: PitchObservation) => void,
+    onStreamEnded?: () => void,
+  ): Promise<void> {
+    this.stopListening()
+    const ctx = this.ensureContext()
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      throw new Error('System / Tab Audio capture is not supported in this browser. Try Chrome or Edge on desktop.')
+    }
+
+    const displayStream = await navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      } as MediaTrackConstraints,
+    })
+
+    const audioTracks = displayStream.getAudioTracks()
+    // Immediately stop video track so only audio is kept
+    displayStream.getVideoTracks().forEach((vt) => vt.stop())
+
+    if (audioTracks.length === 0) {
+      throw new Error(
+        'No audio track was shared. In the browser popup, select a Chrome Tab (e.g. YouTube) or Screen and check "Also share tab/system audio".',
+      )
+    }
+
+    const audioOnlyStream = new MediaStream(audioTracks)
+    audioTracks[0].onended = () => {
+      this.stopListening()
+      onStreamEnded?.()
+    }
+
+    this.stream = audioOnlyStream
+    this.attachLiveRecorder(audioOnlyStream)
+    this.sourceNode = ctx.createMediaStreamSource(audioOnlyStream)
+
+    const hp = ctx.createBiquadFilter()
+    hp.type = 'highpass'
+    hp.frequency.value = 75
+    const lp = ctx.createBiquadFilter()
+    lp.type = 'lowpass'
+    lp.frequency.value = 2400
+
+    this.analyser = ctx.createAnalyser()
+    this.analyser.fftSize = 4096
+    this.analyser.smoothingTimeConstant = 0.25
+
+    this.sourceNode.connect(hp)
+    hp.connect(lp)
+    lp.connect(this.analyser)
+    this.micFilterChain = [hp, lp]
+    this.buffer = new Float32Array(4096)
+    this.freqDbBuffer = new Float32Array(this.analyser.frequencyBinCount)
+    this.freqHistory = []
+    this.smoothedFreq = null
+
+    this.runLoop(onObservation, 0.004, true)
   }
 
   /**
@@ -586,11 +706,31 @@ export class SwaraAudioEngine {
     this.runLoop(onObservation)
   }
 
-  private runLoop(onObservation: (obs: PitchObservation) => void, rmsThreshold = 0.009) {
+  private runLoop(
+    onObservation: (obs: PitchObservation) => void,
+    rmsThreshold = 0.009,
+    enableSpectralFallback = false,
+  ) {
     const tick = () => {
       if (!this.analyser || !this.ctx) return
+      if (this.buffer.length !== this.analyser.fftSize) {
+        this.buffer = new Float32Array(this.analyser.fftSize)
+      }
       this.analyser.getFloatTimeDomainData(this.buffer)
-      const obs = detectPitchYIN(this.buffer, this.ctx.sampleRate, rmsThreshold)
+      let obs = detectPitchYIN(this.buffer, this.ctx.sampleRate, rmsThreshold)
+
+      // Polyphonic / Phone-Speaker harmonic summation fallback when YIN dips during chords or missing-bass speakers
+      if (enableSpectralFallback && (!obs.frequency || obs.confidence < 0.66) && obs.rms >= rmsThreshold) {
+        if (this.freqDbBuffer.length !== this.analyser.frequencyBinCount) {
+          this.freqDbBuffer = new Float32Array(this.analyser.frequencyBinCount)
+        }
+        this.analyser.getFloatFrequencyData(this.freqDbBuffer)
+        const spec = detectLiveSpectralPitch(this.freqDbBuffer, this.ctx.sampleRate, this.analyser.fftSize)
+        if (spec.frequency && spec.confidence >= 0.64) {
+          obs = { frequency: spec.frequency, rms: obs.rms, confidence: spec.confidence }
+        }
+      }
+
       if (obs.frequency && obs.confidence > 0.62) {
         let candidate = obs.frequency
         if (this.smoothedFreq) {
@@ -623,6 +763,14 @@ export class SwaraAudioEngine {
       cancelAnimationFrame(this.rafId)
       this.rafId = null
     }
+    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+      try {
+        this.mediaRecorder.stop()
+      } catch {
+        // ignore
+      }
+    }
+    this.mediaRecorder = null
     if (this.demoNodes) {
       this.demoNodes.stop()
       this.demoNodes = null
