@@ -29,11 +29,93 @@ export function swaraToFrequency(code: SwaraCode, tonicSemitone: number, octaveO
   return 440 * Math.pow(2, (midi - 69) / 12)
 }
 
+interface MelodicContourFeatures {
+  ascBigrams: string[]
+  descBigrams: string[]
+  nyasWeights: number[]
+  nyasSwaras: SwaraCode[]
+}
+
+function extractContourFeatures(
+  midiEvents: Array<{ midi: number; weight?: number }>,
+  tonic: number,
+): MelodicContourFeatures {
+  const ascBigrams: string[] = []
+  const descBigrams: string[] = []
+  const nyasRaw = new Array<number>(12).fill(0)
+  let totalNyas = 0
+
+  if (midiEvents.length === 0) {
+    return { ascBigrams, descBigrams, nyasWeights: nyasRaw, nyasSwaras: [] }
+  }
+
+  // Group contiguous frames into sustained holds to isolate Nyas resting notes & skip 1-frame Meend glissandos
+  const runs: Array<{ midi: number; semitone: number; code: SwaraCode; frames: number; weight: number }> = []
+  for (const ev of midiEvents) {
+    const { semitone, code } = midiToSwara(ev.midi, tonic)
+    const w = ev.weight ?? 1
+    const last = runs[runs.length - 1]
+    if (last && last.semitone === semitone && Math.abs(last.midi - ev.midi) <= 1) {
+      last.frames += 1
+      last.weight += w
+    } else {
+      runs.push({ midi: ev.midi, semitone, code, frames: 1, weight: w })
+    }
+  }
+
+  // Collapse isolated 1-frame passing tones between longer holds (Meend glide filtering)
+  const cleanRuns = runs.filter((r, idx) => {
+    if (r.frames >= 2 || runs.length < 5) return true
+    const prev = runs[idx - 1]
+    const next = runs[idx + 1]
+    if (prev && next && prev.frames >= 2 && next.frames >= 2) {
+      const semiDist = Math.abs(r.midi - prev.midi) + Math.abs(next.midi - r.midi)
+      if (semiDist <= 3) return false
+    }
+    return true
+  })
+
+  for (let i = 0; i < cleanRuns.length; i++) {
+    const cur = cleanRuns[i]
+    if (cur.frames >= 2) {
+      const restScore = cur.weight * (1 + Math.min(2, cur.frames * 0.2))
+      nyasRaw[cur.semitone] += restScore
+      totalNyas += restScore
+    }
+    if (i > 0) {
+      const prev = cleanRuns[i - 1]
+      if (prev.code !== cur.code) {
+        if (cur.midi > prev.midi) ascBigrams.push(`${prev.code}${cur.code}`)
+        else if (cur.midi < prev.midi) descBigrams.push(`${prev.code}${cur.code}`)
+      }
+    }
+  }
+
+  const nyasWeights = nyasRaw.map((v) => (totalNyas > 0 ? v / totalNyas : 0))
+  const nyasSwaras = nyasWeights
+    .map((w, s) => ({ w, code: SWARA_TABLE[s].code }))
+    .filter((x) => x.w >= 0.08)
+    .sort((a, b) => b.w - a.w)
+    .slice(0, 3)
+    .map((x) => x.code)
+
+  return { ascBigrams, descBigrams, nyasWeights, nyasSwaras }
+}
+
+function buildDirectionalPairs(codes: SwaraCode[]): Set<string> {
+  const pairs = new Set<string>()
+  for (let i = 0; i < codes.length - 1; i++) {
+    pairs.add(`${codes[i]}${codes[i + 1]}`)
+  }
+  return pairs
+}
+
 function scoreRagaForHistogram(
   raga: RagaDefinition,
   histogram: number[],
   sequence: SwaraCode[],
   longTermStability = 100,
+  contour?: MelodicContourFeatures,
 ): RagaMatchResult {
   const allowedSet = new Set(raga.swaras)
 
@@ -55,26 +137,57 @@ function scoreRagaForHistogram(
     }
   }
 
-  // 1. Scale fit (48 pts max, penalizing varjit/forbidden swaras)
-  const scaleScore = Math.max(0, inScaleWeight * 48 - offScaleWeight * 40)
+  // 1. Scale fit (42 pts max, penalizing sustained varjit/forbidden swaras)
+  const scaleScore = Math.max(0, inScaleWeight * 42 - offScaleWeight * 38)
 
-  // 2. Coverage & Jati specificity (20 pts max)
-  const matchedFraction = presentSwaras.length / Math.max(1, raga.swaras.length)
-  const specificityPenalty =
-    raga.swaras.length <= 5 && unexpectedSwaras.length > 0 ? 12 : 0
-  const coverageScore = Math.max(0, matchedFraction * 20 - specificityPenalty)
+  // 2. Coverage, Jati specificity & Superset Parsimony (18 pts max)
+  // Core swaras (>=3.2%) earn full credit; transient 1.8-3.2% glides count partially so 7-note supersets don't beat 5-note Audav ragas
+  let effectiveCovered = 0
+  let missingEssential = 0
+  for (const s of raga.swaras) {
+    const w = histogram[s] || 0
+    if (w >= 0.032) effectiveCovered += 1
+    else if (w >= 0.018) effectiveCovered += 0.35
+    else missingEssential += 1
+  }
+  const matchedFraction = effectiveCovered / Math.max(1, raga.swaras.length)
+  const supersetPenalty =
+    raga.swaras.length >= 6 && missingEssential > 0 ? Math.min(10, missingEssential * 3.5) : 0
+  const audavNoisePenalty =
+    raga.swaras.length <= 5 && offScaleWeight >= 0.08
+      ? Math.min(18, offScaleWeight * 85)
+      : 0
+  const coverageScore = Math.max(0, matchedFraction * 18 - supersetPenalty - audavNoisePenalty)
 
-  // 3. Vadi & Samvadi prominence (17 pts max)
-  // On Sitar/Tanpura recordings, Sa can be 40-60% from drone strings; cap S contribution so Vadi=S doesn't crowd out melody Vadi
+  // 3. Vadi, Samvadi & Nyas resting note prominence (17 pts max)
   const vadiSemi = SWARA_CODE_TO_SEMITONE[raga.vadi]
   const samvadiSemi = SWARA_CODE_TO_SEMITONE[raga.samvadi]
   const rawVadiW = histogram[vadiSemi] || 0
-  const vadiWeight = vadiSemi === 0 ? Math.min(rawVadiW, 0.22) : rawVadiW
-  const samvadiWeight = samvadiSemi === 0 ? Math.min(histogram[samvadiSemi] || 0, 0.2) : histogram[samvadiSemi] || 0
+  const vadiWeight = vadiSemi === 0 ? Math.min(rawVadiW, 0.11) : rawVadiW
+  const samvadiWeight = samvadiSemi === 0 ? Math.min(histogram[samvadiSemi] || 0, 0.08) : histogram[samvadiSemi] || 0
+  const vadiNyas = contour ? contour.nyasWeights[vadiSemi] || 0 : 0
+  const samvadiNyas = contour ? contour.nyasWeights[samvadiSemi] || 0 : 0
+  const nyasBonus = Math.min(4, (vadiNyas * 10 + samvadiNyas * 6))
   const vadiHit = rawVadiW >= 0.08
-  const vadiScore = Math.min(11, vadiWeight * 65) + Math.min(6, samvadiWeight * 45)
+  const vadiScore = Math.min(10, vadiWeight * 60) + Math.min(5, samvadiWeight * 40) + nyasBonus
 
-  // 4. Pakad 3-gram & 4-gram sequence matching (22 pts max)
+  // 4. Directional Aaroh & Avroh syntax score (10 pts max)
+  const aarohPairs = buildDirectionalPairs(raga.aaroh)
+  const avrohPairs = buildDirectionalPairs(raga.avroh)
+  let aarohMatchPct = 0
+  let avrohMatchPct = 0
+  let directionalScore = 0
+  if (contour && (contour.ascBigrams.length > 0 || contour.descBigrams.length > 0)) {
+    const ascHits = contour.ascBigrams.filter((p) => aarohPairs.has(p)).length
+    const descHits = contour.descBigrams.filter((p) => avrohPairs.has(p)).length
+    aarohMatchPct =
+      contour.ascBigrams.length > 0 ? Math.round((ascHits / contour.ascBigrams.length) * 100) : 75
+    avrohMatchPct =
+      contour.descBigrams.length > 0 ? Math.round((descHits / contour.descBigrams.length) * 100) : 75
+    directionalScore = Math.min(10, ((aarohMatchPct + avrohMatchPct) / 200) * 10)
+  }
+
+  // 5. Pakad 3-gram & 4-gram sequence matching (22 pts max)
   const compactSeq: SwaraCode[] = []
   for (const code of sequence) {
     if (compactSeq[compactSeq.length - 1] !== code) {
@@ -93,20 +206,28 @@ function scoreRagaForHistogram(
   for (let i = 0; i <= raga.pakad.length - 4; i++) {
     const quad = raga.pakad.slice(i, i + 4).join('')
     if (seqStr.includes(quad)) {
-      fourGramBonus += 4
+      fourGramBonus += 5.5
     }
   }
   const pakadScore = Math.min(22, pakadMatches * 5.5 + fourGramBonus)
 
-  const totalRaw = scaleScore + coverageScore + vadiScore + pakadScore
+  const totalRaw = scaleScore + coverageScore + vadiScore + directionalScore + pakadScore
   const confidence = Math.max(5, Math.min(99, Math.round(totalRaw)))
 
   const reasons: string[] = []
   reasons.push(
     `${presentSwaras.length}/${raga.swaras.length} raga swaras matched (${Math.round(inScaleWeight * 100)}% tonal fit)`,
   )
+  if (aarohMatchPct > 0 || avrohMatchPct > 0) {
+    reasons.push(`Contour grammar: Aaroh ${aarohMatchPct}% · Avroh ${avrohMatchPct}%`)
+  }
   if (vadiHit) {
     reasons.push(`Strong weight on Vadi (${SWARA_TABLE[vadiSemi].shortLabel}) & Samvadi (${SWARA_TABLE[samvadiSemi].shortLabel})`)
+  }
+  if (contour && contour.nyasSwaras.length > 0) {
+    reasons.push(
+      `Sustained Nyas resting notes: ${contour.nyasSwaras.map((c) => SWARA_TABLE[SWARA_CODE_TO_SEMITONE[c]].shortLabel).join(', ')}`,
+    )
   }
   if (pakadMatches > 0) {
     reasons.push(`Detected ${pakadMatches} signature Pakad motif${pakadMatches > 1 ? 's' : ''}`)
@@ -115,13 +236,16 @@ function scoreRagaForHistogram(
     reasons.push(`Consistent match across ${longTermStability}% of sustained song windows`)
   }
   if (unexpectedSwaras.length > 0) {
-    reasons.push(`Brief chromatic touches: ${unexpectedSwaras.map((c) => SWARA_TABLE[SWARA_CODE_TO_SEMITONE[c]].shortLabel).join(', ')}`)
+    reasons.push(`Passing / non-scale touches: ${unexpectedSwaras.map((c) => SWARA_TABLE[SWARA_CODE_TO_SEMITONE[c]].shortLabel).join(', ')}`)
   }
 
   return {
     raga,
     confidence,
     longTermStability,
+    aarohMatch: aarohMatchPct || undefined,
+    avrohMatch: avrohMatchPct || undefined,
+    nyasSwaras: contour?.nyasSwaras.length ? contour.nyasSwaras : undefined,
     matchedSwaras: presentSwaras,
     unexpectedSwaras,
     vadiHit,
@@ -238,12 +362,13 @@ export function identifyRagasFromMidiEvents(
     }
 
     const histogram = rawCounts.map((c) => (totalWeight > 0 ? c / totalWeight : 0))
+    const contour = extractContourFeatures(midiEvents, tonic)
     const stabilityMap = computeWindowStability(midiEvents, tonic)
 
     const coreIds = new Set(CORE_RAGAS.map((c) => c.id))
     const scored = RAGAS.map((r) => {
       const stab = stabilityMap.get(r.id) ?? 100
-      return scoreRagaForHistogram(r, histogram, seq, stab)
+      return scoreRagaForHistogram(r, histogram, seq, stab, contour)
     }).sort((a, b) => {
       // Rank primarily by full-duration tonal & Pakad confidence, with small long-term stability & core-raga tie-breakers
       const coreBonusA = coreIds.has(a.raga.id) ? 1.5 : 0
@@ -254,16 +379,19 @@ export function identifyRagasFromMidiEvents(
     })
 
     const topResult = scored[0]
-    const bassAnchorScore = totalBass > 0 ? (bassPcWeights[tonic] / totalBass) * 22 : 0
+    const topSupportsPa = !topResult || topResult.raga.swaras.includes(7)
+    const bassAnchorScore = totalBass > 0 ? (bassPcWeights[tonic] / totalBass) * 26 : 0
     const cadenceAnchorScore = (tailPcCounts[tonic] / Math.max(1, tailEvents.length)) * 10
-    const fifthPairBonus = Math.min(histogram[0], histogram[7]) * 42
+    // Use Sa-Pa fifth pair only for Pa-permitted Ragas; use Sa-Ma (Shadja-Madhyam Bhava) for Pa-omitted Ragas like Malkauns/Sohini/Marwa
+    const anchorPairBonus = topSupportsPa
+      ? histogram[7] * 14 + Math.min(histogram[0], histogram[7]) * 40
+      : Math.min(histogram[0], histogram[5]) * 26
     const maxNonTonic = Math.max(...histogram.slice(1))
     const weakTonicPenalty =
       histogram[0] < maxNonTonic * 0.4 ? (maxNonTonic - histogram[0]) * 55 : 0
     const saPaBonus =
-      histogram[0] * 42 +
-      histogram[7] * 14 +
-      fifthPairBonus +
+      histogram[0] * 44 +
+      anchorPairBonus +
       bassAnchorScore +
       cadenceAnchorScore -
       weakTonicPenalty +

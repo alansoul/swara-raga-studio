@@ -1,6 +1,11 @@
 import { useState } from 'react'
-import { ArrowLeft, Clock, Disc3, Heart, Play, Sparkles, Volume2 } from 'lucide-react'
+import { ArrowLeft, Clock, Disc3, Heart, Play, Sparkles, Users, Volume2 } from 'lucide-react'
 import { swaraAudio } from '../audio/swaraAudioEngine'
+import {
+  getMusiciansForRaga,
+  getRecordingsForRaga,
+  getSimilarAndComplementaryRagas,
+} from '../data/classicalLibrary'
 import { SWARA_TABLE, WESTERN_ROOTS } from '../data/ragas'
 import type { RagaDefinition, SwaraCode } from '../types/raga'
 import { variantBadgeStyle } from '../data/swaraUtils'
@@ -10,6 +15,8 @@ interface RagaDetailPanelProps {
   raga: RagaDefinition
   tonicSemitone: number
   onBack?: () => void
+  onSelectRaga?: (raga: RagaDefinition) => void
+  onPlayRecording?: (audioUrl: string) => void
   isFavorite?: boolean
   onToggleFavorite?: () => void
 }
@@ -18,6 +25,8 @@ export function RagaDetailPanel({
   raga,
   tonicSemitone,
   onBack,
+  onSelectRaga,
+  onPlayRecording,
   isFavorite,
   onToggleFavorite,
 }: RagaDetailPanelProps) {
@@ -36,6 +45,9 @@ export function RagaDetailPanel({
 
   const vadiInfo = getSwaraInfo(raga.vadi)
   const samvadiInfo = getSwaraInfo(raga.samvadi)
+  const masters = getMusiciansForRaga(raga.id)
+  const documentedRecs = getRecordingsForRaga(raga.id)
+  const related = getSimilarAndComplementaryRagas(raga)
 
   return (
     <div className="space-y-5">
@@ -222,6 +234,109 @@ export function RagaDetailPanel({
           </div>
         </div>
       </div>
+
+      {/* Classical Masters, Archive Recordings & Recommendation Engine */}
+      {(masters.length > 0 || documentedRecs.length > 0) && (
+        <div className="grid gap-5 md:grid-cols-2">
+          {masters.length > 0 && (
+            <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-[var(--ink)]">
+                  Classical Masters Associated with {raga.name}
+                </h3>
+                <Users className="h-4 w-4 text-[var(--accent)]" />
+              </div>
+              <div className="space-y-2">
+                {masters.map((m) => (
+                  <div
+                    key={m.id}
+                    className="rounded-2xl border border-[var(--border)] bg-[var(--surface-soft)]/50 px-3.5 py-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[var(--ink)]">{m.name}</span>
+                      <span className="text-[10px] font-mono-tech text-[var(--accent)]">{m.gharana}</span>
+                    </div>
+                    <p className="text-[11px] text-[var(--ink-muted)] mt-0.5">{m.instrumentOrVoice}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {documentedRecs.length > 0 && (
+            <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-[var(--ink)]">Documented Reference Recordings</h3>
+                <Disc3 className="h-4 w-4 text-[var(--accent)]" />
+              </div>
+              <div className="space-y-2">
+                {documentedRecs.map((rec) => (
+                  <div
+                    key={rec.id}
+                    className="rounded-2xl border border-[var(--border)] bg-[var(--surface-soft)]/50 px-3.5 py-2.5 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[var(--ink)] truncate">{rec.title}</p>
+                      <p className="text-[11px] text-[var(--ink-muted)] truncate">
+                        {rec.artist} · {rec.category}
+                      </p>
+                    </div>
+                    {rec.audioUrl && onPlayRecording && (
+                      <button
+                        type="button"
+                        onClick={() => onPlayRecording(rec.audioUrl!)}
+                        className="shrink-0 inline-flex items-center gap-1 rounded-full bg-[var(--accent)] px-2.5 py-1 text-[10px] font-semibold text-white cursor-pointer"
+                      >
+                        <Play className="h-2.5 w-2.5" /> Play
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {onSelectRaga && (
+        <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 grid gap-4 md:grid-cols-2">
+          <div className="space-y-2">
+            <span className="text-[10px] font-mono-tech uppercase tracking-wider text-[var(--accent)]">
+              Similar Swara &amp; Thaat Neighbors
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {related.sameThaatOrScale.map((rel) => (
+                <button
+                  key={rel.id}
+                  type="button"
+                  onClick={() => onSelectRaga(rel)}
+                  className="rounded-full border border-[var(--border)] bg-[var(--surface-soft)] px-3 py-1 text-xs font-medium text-[var(--ink)] hover:border-[var(--accent)] transition cursor-pointer"
+                >
+                  {rel.name} ({rel.thaat.replace(' Thaat', '')})
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <span className="text-[10px] font-mono-tech uppercase tracking-wider text-[var(--ink-muted)]">
+              Traditional Time &amp; Mood Pairings
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {related.samePraharOrMood.map((rel) => (
+                <button
+                  key={rel.id}
+                  type="button"
+                  onClick={() => onSelectRaga(rel)}
+                  className="rounded-full border border-[var(--border)] bg-[var(--surface-soft)] px-3 py-1 text-xs font-medium text-[var(--ink)] hover:border-[var(--accent)] transition cursor-pointer"
+                >
+                  {rel.name} · {rel.timeLabel.split('(')[0].trim()}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

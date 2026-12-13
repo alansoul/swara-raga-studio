@@ -18,6 +18,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<TabId>('identify')
   const [studioInstrument, setStudioInstrument] = useState<InstrumentId>('piano')
   const [selectedRaga, setSelectedRaga] = useState<RagaDefinition | null>(null)
+  const [queuedAudioUrl, setQueuedAudioUrl] = useState<string | null>(null)
   const [tonicMode, setTonicMode] = useState<number | 'auto'>('auto')
   const [detectedTonic, setDetectedTonic] = useState<number>(0)
   const [tanpuraOn, setTanpuraOn] = useState<boolean>(false)
@@ -109,28 +110,28 @@ export function App() {
 
       {/* Balanced Frosted Studio Header */}
       <header className="sticky top-0 z-30 border-b border-[var(--border)]/80 bg-[var(--bg)]/72 backdrop-blur-2xl shadow-[0_1px_20px_rgba(120,75,35,0.05)]">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-10 py-3.5 flex items-center justify-between gap-3">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-3 flex items-center justify-between gap-2.5">
           <button
             type="button"
             onClick={() => {
               setSelectedRaga(null)
               setActiveTab('identify')
             }}
-            className="flex items-center gap-2.5 text-left cursor-pointer focus:outline-none"
+            className="flex shrink-0 items-center gap-2.5 text-left cursor-pointer focus:outline-none"
           >
-            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-[var(--accent)] text-white font-serif-editorial text-xl">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-[var(--accent)] text-white font-serif-editorial text-xl">
               स
             </div>
-            <div>
+            <div className="whitespace-nowrap">
               <h1 className="font-serif-editorial text-2xl leading-none text-[var(--ink)]">SWARA</h1>
-              <span className="text-[10px] font-mono-tech uppercase tracking-[0.18em] text-[var(--ink-muted)]">
+              <span className="block text-[9.5px] font-mono-tech uppercase tracking-[0.15em] text-[var(--ink-muted)] mt-0.5">
                 Raga &amp; Studio Intelligence
               </span>
             </div>
           </button>
 
           {/* Desktop Navigation Pills */}
-          <nav className="hidden md:flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] p-1">
+          <nav className="hidden md:flex shrink-0 items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] p-1">
             {navItems.map((item) => {
               const Icon = item.icon
               const active = activeTab === item.id
@@ -142,13 +143,13 @@ export function App() {
                     if (item.id !== 'ragas') setSelectedRaga(null)
                     setActiveTab(item.id)
                   }}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                  className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
                     active
                       ? 'bg-[var(--accent)] text-white'
                       : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5" />
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
                   {item.label}
                 </button>
               )
@@ -156,23 +157,26 @@ export function App() {
           </nav>
 
           {/* Live Prahar + Classical Ambient Theme + Light/Dark Toggle */}
-          <div className="flex items-center gap-2">
-            <span className="hidden lg:inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/80 px-3 py-1.5 text-[11px] font-mono-tech text-[var(--ink-muted)]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-              {activePraharLabel} · A4=440Hz
+          <div className="flex shrink-0 items-center gap-2">
+            <span
+              title={`${activePraharLabel} · Concert Pitch A4 = 440Hz`}
+              className="hidden xl:inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)]/80 px-3 py-1.5 text-[11px] font-mono-tech text-[var(--ink-muted)]"
+            >
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
+              {activePraharLabel} · 440Hz
             </span>
 
             <button
               type="button"
               onClick={() => setAmbientThemeOn((a) => !a)}
               title={`Classical Ambient Theme (${ambientRaga.name})`}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+              className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
                 ambientThemeOn
                   ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                   : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
               }`}
             >
-              {ambientThemeOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+              {ambientThemeOn ? <Volume2 className="h-3.5 w-3.5 shrink-0" /> : <VolumeX className="h-3.5 w-3.5 shrink-0" />}
               <span className="hidden sm:inline">
                 {ambientThemeOn ? `${ambientRaga.name.replace('Raag ', '')} Theme` : 'Classical Theme'}
               </span>
@@ -182,7 +186,7 @@ export function App() {
               type="button"
               onClick={() => setDarkMode((d) => !d)}
               aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-              className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--accent)] transition cursor-pointer"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:border-[var(--accent)] transition cursor-pointer"
             >
               {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
@@ -197,6 +201,8 @@ export function App() {
             tonicMode={tonicMode}
             onChangeTonicMode={setTonicMode}
             onSelectRaga={(r, tonic) => openRagaDetail(r, tonic)}
+            queuedAudioUrl={queuedAudioUrl}
+            onClearQueuedAudio={() => setQueuedAudioUrl(null)}
           />
         )}
 
@@ -213,6 +219,12 @@ export function App() {
               raga={selectedRaga}
               tonicSemitone={effectiveTonic}
               onBack={() => setSelectedRaga(null)}
+              onSelectRaga={(r) => setSelectedRaga(r)}
+              onPlayRecording={(audioUrl) => {
+                setQueuedAudioUrl(audioUrl)
+                setSelectedRaga(null)
+                setActiveTab('identify')
+              }}
               isFavorite={favoriteIds.has(selectedRaga.id)}
               onToggleFavorite={() => toggleFavorite(selectedRaga.id)}
             />
@@ -220,6 +232,10 @@ export function App() {
             <RagaExplorerView
               favoriteIds={favoriteIds}
               onSelectRaga={(r) => setSelectedRaga(r)}
+              onPlayRecording={(audioUrl) => {
+                setQueuedAudioUrl(audioUrl)
+                setActiveTab('identify')
+              }}
             />
           ))}
 

@@ -52,17 +52,33 @@ export class VocalTrackerController {
         echoCancellation: false,
         noiseSuppression: false,
         autoGainControl: true,
-      },
+        channelCount: 1,
+        latency: 0.01,
+      } as MediaTrackConstraints,
     })
 
     this.stream = stream
     this.isDemo = false
     const micSrc = this.ctx.createMediaStreamSource(stream)
-    this.sourceNode = micSrc
+    const hp = this.ctx.createBiquadFilter()
+    hp.type = 'highpass'
+    hp.frequency.value = 75
+    const lp = this.ctx.createBiquadFilter()
+    lp.type = 'lowpass'
+    lp.frequency.value = 2200
+    const comp = this.ctx.createDynamicsCompressor()
+    comp.threshold.value = -26
+    comp.ratio.value = 6
+    comp.attack.value = 0.002
+
+    this.sourceNode = comp
     this.analyser = this.ctx.createAnalyser()
     this.analyser.fftSize = 2048
     this.analyser.smoothingTimeConstant = 0.0
-    micSrc.connect(this.analyser)
+    micSrc.connect(hp)
+    hp.connect(lp)
+    lp.connect(comp)
+    comp.connect(this.analyser)
 
     this.buffer = new Float32Array(this.analyser.fftSize)
     this.startLoop(getSettings, onTelemetry)
@@ -233,12 +249,12 @@ export class VocalTrackerController {
         }
 
         this.freqHistory.push(candidateFreq)
-        if (this.freqHistory.length > 5) this.freqHistory.shift()
+        if (this.freqHistory.length > 3) this.freqHistory.shift()
 
         const sorted = [...this.freqHistory].sort((a, b) => a - b)
         const median = sorted[Math.floor(sorted.length / 2)]
 
-        this.smoothedFreq = this.smoothedFreq ? this.smoothedFreq * 0.4 + median * 0.6 : median
+        this.smoothedFreq = this.smoothedFreq ? this.smoothedFreq * 0.22 + median * 0.78 : median
         smoothedFreq = this.smoothedFreq
         midiFloat = frequencyToMidiFloat(smoothedFreq)
         const nearestMidi = Math.round(midiFloat)
@@ -248,9 +264,9 @@ export class VocalTrackerController {
           : nearestMidi
         noteName = midiToNoteName(quantizedMidi)
 
-        const rmsJump = res.rms > this.prevRms * 1.35 && res.rms > settings.sensitivity * 1.8
+        const rmsJump = res.rms > this.prevRms * 1.32 && res.rms > settings.sensitivity * 1.5
         const freshPhrase = !this.wasSinging
-        if ((rmsJump || freshPhrase) && now - this.lastOnsetAt > 130) {
+        if ((rmsJump || freshPhrase) && now - this.lastOnsetAt > 75) {
           onsetDetected = true
           this.lastOnsetAt = now
         }

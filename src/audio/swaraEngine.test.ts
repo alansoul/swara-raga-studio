@@ -1,4 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import {
+  ALL_MUSIC_CATEGORIES,
+  CLASSICAL_MUSICIANS,
+  CURATED_RECORDINGS,
+} from '../data/classicalLibrary'
 import { ALL_THAATS, RAGAS, getCurrentPrahar } from '../data/ragas'
 import type { SwaraCode } from '../types/raga'
 import { getScaleHarmonyMidi, quantizeMidiToScale } from './noteUtils'
@@ -182,5 +187,44 @@ describe('All 10 Hindustani Thaats, Prahar Clock & Raga Dataset Integrity', () =
       expect(r.pakad.length).toBeGreaterThanOrEqual(4)
       expect(r.songs.length).toBeGreaterThanOrEqual(2)
     }
+  })
+
+  it('auto-detects all 12 tonic keys accurately when translating Yaman phrases across C..B', () => {
+    const yamanPhrase: SwaraCode[] = ['N', 'R', 'G', 'm', 'D', 'N', 'S', 'P', 'm', 'G', 'R', 'S']
+    for (let tonic = 0; tonic < 12; tonic++) {
+      const events = [
+        ...Array.from({ length: 12 }, () => ({ midi: 48 + tonic, weight: 1.0 })), // bass drone anchor
+        ...swarasToMidiEvents(yamanPhrase, tonic, 4),
+      ]
+      const res = identifyRagasFromMidiEvents(events, 'auto')
+      expect(res.tonicSemitone).toBe(tonic)
+      expect(res.results[0]?.raga.id).toBe('yaman')
+    }
+  })
+
+  it('prefers pentatonic Raag Durga over superset Kafi despite tiny chromatic glides, and exposes Aaroh/Avroh/Nyas', () => {
+    const durgaCore = swarasToMidiEvents(['S', 'R', 'M', 'P', 'D', 'S', 'D', 'M', 'P', 'D', 'R', 'S'], 7, 8)
+    // Inject <2.5% transient glide slides on Komal Ga and Komal Ni (total < 4.5% off-scale)
+    const withGlides = [
+      ...durgaCore,
+      { midi: 67 + 3, weight: 0.7 },
+      { midi: 67 + 10, weight: 0.7 },
+    ]
+    const out = identifyRagasFromMidiEvents(withGlides, 7)
+    expect(out.results[0]?.raga.id).toBe('durga')
+    expect(out.results[0]?.aarohMatch).toBeGreaterThan(0)
+    expect(out.results[0]?.avrohMatch).toBeGreaterThan(0)
+  })
+
+  it('verifies classical library contains all 26 required musicians, 10 categories, and honest Payoji Maine treatments', () => {
+    const vocalists = CLASSICAL_MUSICIANS.filter((m) => m.discipline === 'vocalist')
+    const instrumentalists = CLASSICAL_MUSICIANS.filter((m) => m.discipline === 'instrumentalist')
+    expect(vocalists.length).toBeGreaterThanOrEqual(14)
+    expect(instrumentalists.length).toBeGreaterThanOrEqual(12)
+    expect(ALL_MUSIC_CATEGORIES.length).toBe(10)
+
+    const payojiTrack = CURATED_RECORDINGS.find((r) => r.id === 'rec-payoji-unverified-audio')
+    expect(payojiTrack?.verifiedStatus).toBe('multi-treatment')
+    expect(payojiTrack?.associatedRagaId).toBeUndefined()
   })
 })

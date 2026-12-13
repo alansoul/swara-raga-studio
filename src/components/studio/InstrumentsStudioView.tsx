@@ -20,7 +20,7 @@ import {
 } from '../../audio/noteUtils'
 import { identifyRagasFromMidiEvents, midiToSwara } from '../../audio/ragaClassifier'
 import { vocalTracker } from '../../audio/vocalTracker'
-import { RAGAS, WESTERN_ROOTS } from '../../data/ragas'
+import { RAGAS, SWARA_CODE_TO_SEMITONE, WESTERN_ROOTS } from '../../data/ragas'
 import type {
   DrumPiece,
   InstrumentId,
@@ -88,6 +88,8 @@ export function InstrumentsStudioView({ tonicSemitone, onActiveInstrumentChange 
   const [ragaOverlayId, setRagaOverlayId] = useState<string>('yaman')
   const [detectedTonic, setDetectedTonic] = useState<number>(tonicSemitone)
   const [detectedRagaLabel, setDetectedRagaLabel] = useState<string>('Raag Yaman')
+  const [tempoBpm, setTempoBpm] = useState<number>(92)
+  const [ragaPakadGrooveOn, setRagaPakadGrooveOn] = useState<boolean>(false)
 
   const [songFileUrl, setSongFileUrl] = useState<string | null>(null)
   const [songFileName, setSongFileName] = useState<string | null>(null)
@@ -116,8 +118,36 @@ export function InstrumentsStudioView({ tonicSemitone, onActiveInstrumentChange 
   const baseOctaveRef = useRef(baseOctave)
   const keyPressedMidiRef = useRef<Map<string, { instrument: InstrumentId; midi: number }>>(new Map())
   const lastPluckedVocalRef = useRef<Partial<Record<InstrumentId, number>>>({})
+  const lastRawSingMidiRef = useRef<number | null>(null)
   const autoBufferRef = useRef<Array<{ midi: number; weight: number }>>([])
   const vocalBeatStepRef = useRef(0)
+
+  const activeRagaDef = useMemo(
+    () => RAGAS.find((item) => item.id === ragaOverlayId) ?? RAGAS[0],
+    [ragaOverlayId],
+  )
+
+  useEffect(() => {
+    if (!ragaPakadGrooveOn) return
+    const beatMs = Math.round((60 / tempoBpm) * 1000)
+    const seqCodes = [...activeRagaDef.pakad, ...activeRagaDef.aaroh.slice(0, 4)]
+    let step = 0
+    const id = window.setInterval(() => {
+      const code = seqCodes[step % seqCodes.length]
+      const semi = SWARA_CODE_TO_SEMITONE[code]
+      const midi = 60 + detectedTonic + semi
+      const inst = activeInstrumentRef.current === 'drums' ? 'harmonium' : activeInstrumentRef.current
+      instrumentsEngine.noteOn(inst, midi, 0.72, `pakad-${step % 2}`)
+      if (step % 2 === 0) {
+        instrumentsEngine.triggerDrum(step % 4 === 0 ? 'kick' : 'hihat-closed', 0.45)
+      }
+      window.setTimeout(() => {
+        instrumentsEngine.noteOff(inst, `pakad-${step % 2}`)
+      }, Math.max(180, beatMs * 0.8))
+      step++
+    }, beatMs)
+    return () => clearInterval(id)
+  }, [ragaPakadGrooveOn, tempoBpm, activeRagaDef, detectedTonic])
 
   const effectiveSettings = useMemo(() => {
     const r = RAGAS.find((item) => item.id === ragaOverlayId)
@@ -231,6 +261,18 @@ export function InstrumentsStudioView({ tonicSemitone, onActiveInstrumentChange 
       const expression = Math.max(0.35, Math.min(1.0, t.rms * 6.8))
       const nextMap: Partial<Record<InstrumentId, Set<number>>> = {}
 
+      // Select directional Aaroh vs Avroh intervals from the active Raga so harmony follows classical movement rules
+      let dirIntervals = cfg.customIntervals
+      const curRaga = RAGAS.find((r) => r.id === ragaOverlayId)
+      if (curRaga && t.midi !== null) {
+        const prevM = lastRawSingMidiRef.current
+        const isAscending = prevM === null || t.midi >= prevM
+        lastRawSingMidiRef.current = t.midi
+        const dirCodes = isAscending ? curRaga.aaroh : curRaga.avroh
+        const uniq = Array.from(new Set(dirCodes.map((c) => SWARA_CODE_TO_SEMITONE[c]))).sort((a, b) => a - b)
+        if (uniq.length >= 4) dirIntervals = uniq
+      }
+
       for (const inst of INSTRUMENTS) {
         const role = cfg.followRoles[inst.id]
         if (role === 'off') {
@@ -251,10 +293,10 @@ export function InstrumentsStudioView({ tonicSemitone, onActiveInstrumentChange 
         let targetFreq = t.smoothedFrequency ?? midiToFrequency(targetMidi)
 
         if (role === 'harmony-3rd') {
-          targetMidi = getScaleHarmonyMidi(t.quantizedMidi, 2, cfg.scale, cfg.rootNote, cfg.customIntervals)
+          targetMidi = getScaleHarmonyMidi(t.quantizedMidi, 2, cfg.scale, cfg.rootNote, dirIntervals)
           targetFreq = midiToFrequency(targetMidi)
         } else if (role === 'harmony-5th') {
-          targetMidi = getScaleHarmonyMidi(t.quantizedMidi, 4, cfg.scale, cfg.rootNote, cfg.customIntervals)
+          targetMidi = getScaleHarmonyMidi(t.quantizedMidi, 4, cfg.scale, cfg.rootNote, dirIntervals)
           targetFreq = midiToFrequency(targetMidi)
         } else if (role === 'bass') {
           targetMidi = Math.max(36, t.quantizedMidi - 12)
@@ -285,7 +327,7 @@ export function InstrumentsStudioView({ tonicSemitone, onActiveInstrumentChange 
 
       setVocalActiveByInst(nextMap)
     },
-    [handleHitDrum],
+    [handleHitDrum, ragaOverlayId],
   )
 
   const startMic = async () => {
@@ -617,6 +659,31 @@ export function InstrumentsStudioView({ tonicSemitone, onActiveInstrumentChange 
               >
                 {settings.autoQuantize ? 'Raga Snap' : 'Free Glide'}
               </button>
+
+              <button
+                type="button"
+                onClick={() => setRagaPakadGrooveOn((g) => !g)}
+                className={`rounded-full border px-2.5 py-1 text-[11px] font-mono-tech cursor-pointer ${
+                  ragaPakadGrooveOn
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)]'
+                }`}
+              >
+                {ragaPakadGrooveOn ? 'Stop Pakad' : 'Pakad Groove'}
+              </button>
+
+              <label className="flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-mono-tech text-[var(--ink-muted)]">
+                <span>{tempoBpm} BPM</span>
+                <input
+                  type="range"
+                  aria-label="Raga accompaniment tempo BPM"
+                  min={55}
+                  max={150}
+                  value={tempoBpm}
+                  onChange={(e) => setTempoBpm(Number(e.target.value))}
+                  className="w-16 accent-[var(--accent)] cursor-pointer"
+                />
+              </label>
             </div>
           </div>
 

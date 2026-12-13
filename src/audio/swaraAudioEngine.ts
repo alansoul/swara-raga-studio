@@ -110,13 +110,23 @@ export class SwaraAudioEngine {
   private audioElNodeMap = new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>()
   private stream: MediaStream | null = null
   private sourceNode: MediaStreamAudioSourceNode | null = null
+  private micFilterChain: AudioNode[] = []
   private rafId: number | null = null
   private buffer = new Float32Array(2048)
+  private freqHistory: number[] = []
+  private smoothedFreq: number | null = null
 
   private tanpuraNodes: { stop: () => void } | null = null
   private demoNodes: { stop: () => void } | null = null
   private ambientNodes: { stop: () => void; setVolume: (v: number) => void } | null = null
   private sequenceTimerIds: number[] = []
+
+  // Sample-accurate AudioBuffer playback state (eliminates browser VBR OGG clock drift)
+  private loadedBuffer: AudioBuffer | null = null
+  private bufferSource: AudioBufferSourceNode | null = null
+  private bufferPlaying = false
+  private bufferStartCtxTime = 0
+  private bufferOffsetSec = 0
 
   public ensureContext(): AudioContext {
     if (!this.ctx) {
@@ -147,30 +157,117 @@ export class SwaraAudioEngine {
     }
   }
 
+  public loadBufferForPlayback(buffer: AudioBuffer) {
+    this.stopBuffer()
+    this.loadedBuffer = buffer
+    this.bufferOffsetSec = 0
+  }
+
+  public playBuffer(startAtSec?: number) {
+    if (!this.loadedBuffer) return
+    const ctx = this.ensureContext()
+    const dur = this.loadedBuffer.duration
+    const offset = Math.max(0, Math.min(dur - 0.01, startAtSec ?? this.bufferOffsetSec))
+
+    this.tearDownBufferSource()
+
+    const src = ctx.createBufferSource()
+    src.buffer = this.loadedBuffer
+    src.connect(this.outputAnalyser ?? ctx.destination)
+
+    this.bufferSource = src
+    this.bufferOffsetSec = offset
+    this.bufferStartCtxTime = ctx.currentTime - offset
+    this.bufferPlaying = true
+
+    src.onended = () => {
+      // Only fire natural end if this exact source is still active and finished normally
+      if (this.bufferSource === src && this.bufferPlaying) {
+        this.bufferPlaying = false
+        this.bufferOffsetSec = 0
+        this.bufferSource = null
+      }
+    }
+
+    src.start(0, offset)
+  }
+
+  public pauseBuffer() {
+    if (!this.bufferPlaying || !this.ctx || !this.loadedBuffer) return
+    const elapsed = Math.max(0, Math.min(this.loadedBuffer.duration, this.ctx.currentTime - this.bufferStartCtxTime))
+    this.bufferOffsetSec = elapsed
+    this.bufferPlaying = false
+    this.tearDownBufferSource()
+  }
+
+  public stopBuffer() {
+    this.bufferPlaying = false
+    this.bufferOffsetSec = 0
+    this.tearDownBufferSource()
+  }
+
+  private tearDownBufferSource() {
+    if (this.bufferSource) {
+      const old = this.bufferSource
+      this.bufferSource = null
+      old.onended = null
+      try {
+        old.stop()
+      } catch {
+        // ignore
+      }
+      try {
+        old.disconnect()
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  public getBufferPlaybackState(): { currentTime: number; duration: number; isPlaying: boolean } {
+    const duration = this.loadedBuffer?.duration ?? 0
+    if (!this.loadedBuffer || duration <= 0) {
+      return { currentTime: 0, duration: 0, isPlaying: false }
+    }
+    if (this.bufferPlaying && this.ctx) {
+      const t = Math.max(0, Math.min(duration, this.ctx.currentTime - this.bufferStartCtxTime))
+      return { currentTime: t, duration, isPlaying: true }
+    }
+    return {
+      currentTime: Math.max(0, Math.min(duration, this.bufferOffsetSec)),
+      duration,
+      isPlaying: false,
+    }
+  }
+
   public async analyzeAudioUrl(
     url: string,
     onProgress?: (pct: number) => void,
+    onDecoded?: (buffer: AudioBuffer) => void,
   ): Promise<{ frames: TimedPitchFrame[]; durationSec: number; hopSec: number }> {
     const res = await fetch(url)
     if (!res.ok) throw new Error(`Failed to load audio track (${res.status})`)
     const arrayBuffer = await res.arrayBuffer()
-    return this.analyzeArrayBuffer(arrayBuffer, onProgress)
+    return this.analyzeArrayBuffer(arrayBuffer, onProgress, onDecoded)
   }
 
   public async analyzeAudioFile(
     file: File,
     onProgress?: (pct: number) => void,
+    onDecoded?: (buffer: AudioBuffer) => void,
   ): Promise<{ frames: TimedPitchFrame[]; durationSec: number; hopSec: number }> {
     const arrayBuffer = await file.arrayBuffer()
-    return this.analyzeArrayBuffer(arrayBuffer, onProgress)
+    return this.analyzeArrayBuffer(arrayBuffer, onProgress, onDecoded)
   }
 
   private async analyzeArrayBuffer(
     arrayBuffer: ArrayBuffer,
     onProgress?: (pct: number) => void,
+    onDecoded?: (buffer: AudioBuffer) => void,
   ): Promise<{ frames: TimedPitchFrame[]; durationSec: number; hopSec: number }> {
     const ctx = this.ensureContext()
     const audioBuffer = await ctx.decodeAudioData(arrayBuffer)
+    onDecoded?.(audioBuffer)
 
     const sampleRate = audioBuffer.sampleRate
     const numChannels = audioBuffer.numberOfChannels
@@ -234,18 +331,50 @@ export class SwaraAudioEngine {
     this.stopListening()
     const ctx = this.ensureContext()
     const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true },
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: true,
+        channelCount: 1,
+        latency: 0.01,
+      } as MediaTrackConstraints,
     })
 
     this.stream = stream
     this.sourceNode = ctx.createMediaStreamSource(stream)
+
+    // External audio conditioning: strip rumble/hum (<75 Hz), soften room hiss (>2200 Hz), boost quiet external speakers
+    const hp = ctx.createBiquadFilter()
+    hp.type = 'highpass'
+    hp.frequency.value = 75
+    hp.Q.value = 0.7
+
+    const lp = ctx.createBiquadFilter()
+    lp.type = 'lowpass'
+    lp.frequency.value = 2200
+    lp.Q.value = 0.7
+
+    const micComp = ctx.createDynamicsCompressor()
+    micComp.threshold.value = -26
+    micComp.knee.value = 12
+    micComp.ratio.value = 6
+    micComp.attack.value = 0.002
+    micComp.release.value = 0.12
+
     this.analyser = ctx.createAnalyser()
     this.analyser.fftSize = 2048
     this.analyser.smoothingTimeConstant = 0
-    this.sourceNode.connect(this.analyser)
-    this.buffer = new Float32Array(2048)
 
-    this.runLoop(onObservation)
+    this.sourceNode.connect(hp)
+    hp.connect(lp)
+    lp.connect(micComp)
+    micComp.connect(this.analyser)
+    this.micFilterChain = [hp, lp, micComp]
+    this.buffer = new Float32Array(2048)
+    this.freqHistory = []
+    this.smoothedFreq = null
+
+    this.runLoop(onObservation, 0.0065)
   }
 
   /**
@@ -400,12 +529,33 @@ export class SwaraAudioEngine {
     this.runLoop(onObservation)
   }
 
-  private runLoop(onObservation: (obs: PitchObservation) => void) {
+  private runLoop(onObservation: (obs: PitchObservation) => void, rmsThreshold = 0.009) {
     const tick = () => {
       if (!this.analyser || !this.ctx) return
       this.analyser.getFloatTimeDomainData(this.buffer)
-      const obs = detectPitchYIN(this.buffer, this.ctx.sampleRate, 0.011)
-      onObservation(obs)
+      const obs = detectPitchYIN(this.buffer, this.ctx.sampleRate, rmsThreshold)
+      if (obs.frequency && obs.confidence > 0.62) {
+        let candidate = obs.frequency
+        if (this.smoothedFreq) {
+          const ratio = candidate / this.smoothedFreq
+          if (Math.abs(ratio - 2.0) < 0.08) candidate /= 2
+          else if (Math.abs(ratio - 0.5) < 0.04) candidate *= 2
+        }
+        this.freqHistory.push(candidate)
+        if (this.freqHistory.length > 3) this.freqHistory.shift()
+        const sorted = [...this.freqHistory].sort((a, b) => a - b)
+        const median = sorted[Math.floor(sorted.length / 2)]
+        this.smoothedFreq = this.smoothedFreq ? this.smoothedFreq * 0.25 + median * 0.75 : median
+        onObservation({
+          frequency: this.smoothedFreq,
+          rms: obs.rms,
+          confidence: obs.confidence,
+        })
+      } else {
+        this.freqHistory = []
+        this.smoothedFreq = null
+        onObservation(obs)
+      }
       this.rafId = requestAnimationFrame(tick)
     }
     this.rafId = requestAnimationFrame(tick)
@@ -420,6 +570,16 @@ export class SwaraAudioEngine {
       this.demoNodes.stop()
       this.demoNodes = null
     }
+    for (const node of this.micFilterChain) {
+      try {
+        node.disconnect()
+      } catch {
+        // ignore
+      }
+    }
+    this.micFilterChain = []
+    this.freqHistory = []
+    this.smoothedFreq = null
     if (this.sourceNode) {
       try {
         this.sourceNode.disconnect()

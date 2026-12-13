@@ -75,11 +75,56 @@ export interface RagaMatchResult {
   raga: RagaDefinition
   confidence: number // 0..100
   longTermStability: number // 0..100 consistency across sustained windows
+  aarohMatch?: number // 0..100 ascending contour fit
+  avrohMatch?: number // 0..100 descending contour fit
+  nyasSwaras?: SwaraCode[] // prominent resting / sustained notes
   matchedSwaras: SwaraCode[]
   unexpectedSwaras: SwaraCode[]
   vadiHit: boolean
   pakadMatches: number
   reasons: string[]
+}
+
+export type MusicCategory =
+  | 'Hindustani Classical Vocal'
+  | 'Hindustani Instrumental'
+  | 'Classical Bhajans'
+  | 'Classical Bandish'
+  | 'Dhrupad'
+  | 'Khayal'
+  | 'Thumri'
+  | 'Tarana'
+  | 'Dadra'
+  | 'Classical Fusion'
+
+export interface ClassicalMusician {
+  id: string
+  name: string
+  discipline: 'vocalist' | 'instrumentalist'
+  instrumentOrVoice: string
+  gharana: string
+  era: string
+  signatureRagas: string[] // Raga IDs
+  notableWorks: string[]
+  summary: string
+}
+
+export interface CuratedRecordingEntry {
+  id: string
+  title: string
+  artist: string
+  musicianId?: string
+  category: MusicCategory
+  instrumentOrVoice: string
+  associatedRagaId?: string
+  associatedRagaLabel: string
+  verifiedStatus: 'verified-archive' | 'documented-composition' | 'multi-treatment'
+  taal?: string
+  source: string
+  durationLabel?: string
+  swaraReference?: string
+  audioUrl?: string
+  comparativeNote?: string
 }
 
 export interface NoteSegment {
