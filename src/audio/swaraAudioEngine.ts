@@ -1,6 +1,5 @@
 import type { RagaDefinition, SwaraCode } from '../types/raga'
 import {
-  frequencyToNearestMidi,
   midiToSwara,
   swaraToFrequency,
   type TimedPitchFrame,
@@ -273,7 +272,7 @@ export class SwaraAudioEngine {
     const numChannels = audioBuffer.numberOfChannels
     const length = audioBuffer.length
 
-    // Mix all channels to mono & peak-normalize so quiet files analyze reliably
+    // Mix all channels to mono, apply 75Hz-1900Hz vocal/melody bandpass to suppress tabla thump & tape hiss, then peak-normalize
     const mono = new Float32Array(length)
     for (let ch = 0; ch < numChannels; ch++) {
       const chData = audioBuffer.getChannelData(ch)
@@ -282,37 +281,57 @@ export class SwaraAudioEngine {
       }
     }
 
+    // 1-pole highpass (~75Hz) + 1-pole lowpass (~1900Hz) for clean F0 YIN extraction on dense/archival recordings
+    const dt = 1 / sampleRate
+    const rcHp = 1 / (2 * Math.PI * 75)
+    const alphaHp = rcHp / (rcHp + dt)
+    const rcLp = 1 / (2 * Math.PI * 1900)
+    const alphaLp = dt / (rcLp + dt)
+    const filtered = new Float32Array(length)
+    let hpPrevIn = 0
+    let hpPrevOut = 0
+    let lpPrevOut = 0
+    for (let i = 0; i < length; i++) {
+      const x = mono[i]
+      const hp = alphaHp * (hpPrevOut + x - hpPrevIn)
+      hpPrevIn = x
+      hpPrevOut = hp
+      const lp = lpPrevOut + alphaLp * (hp - lpPrevOut)
+      lpPrevOut = lp
+      filtered[i] = lp
+    }
+
     let maxPeak = 0
     for (let i = 0; i < length; i++) {
-      const abs = Math.abs(mono[i])
+      const abs = Math.abs(filtered[i])
       if (abs > maxPeak) maxPeak = abs
     }
     if (maxPeak > 0.0001) {
       const gain = 0.85 / maxPeak
       for (let i = 0; i < length; i++) {
-        mono[i] *= gain
+        filtered[i] *= gain
       }
     }
 
     const winSize = 2048
-    // Adaptive hop so even long 5-min tracks stay snappy (~1600 windows max)
+    // Adaptive hop so even long 5-min tracks stay snappy (~1400 windows max)
     const targetMaxSteps = 1400
     const defaultHopSec = 0.08
     const hopSec = Math.max(defaultHopSec, audioBuffer.duration / targetMaxSteps)
     const hopSize = Math.max(512, Math.floor(sampleRate * hopSec))
 
-    const frames: TimedPitchFrame[] = []
+    const rawCandidates: Array<{ timeSec: number; midiFloat: number; frequency: number; confidence: number }> = []
     const totalSteps = Math.max(1, Math.floor((length - winSize) / hopSize))
 
     for (let step = 0; step < totalSteps; step++) {
       const offset = step * hopSize
-      const slice = mono.subarray(offset, offset + winSize)
-      const obs = detectPitchYIN(slice, sampleRate, 0.008)
-      if (obs.frequency && obs.confidence > 0.64) {
-        const { midi } = frequencyToNearestMidi(obs.frequency)
-        frames.push({
+      const slice = filtered.subarray(offset, offset + winSize)
+      const obs = detectPitchYIN(slice, sampleRate, 0.01)
+      if (obs.frequency && obs.confidence > 0.74) {
+        const midiFloat = 69 + 12 * Math.log2(obs.frequency / 440)
+        rawCandidates.push({
           timeSec: offset / sampleRate,
-          midi,
+          midiFloat,
           frequency: obs.frequency,
           confidence: obs.confidence,
         })
@@ -321,6 +340,44 @@ export class SwaraAudioEngine {
         onProgress?.(Math.min(99, Math.round((step / totalSteps) * 100)))
         await new Promise((r) => setTimeout(r, 0))
       }
+    }
+
+    // Estimate global microtonal tuning offset (handles non-A440Hz & older shellac recordings cleanly so Swaras don't split 50/50 across Komal/Shuddha)
+    const centBins = new Float32Array(20) // 20 x 5-cent bins covering [-50, +50)
+    for (const c of rawCandidates) {
+      const dev = ((c.midiFloat - Math.round(c.midiFloat)) * 100 + 50) % 100
+      const bin = Math.min(19, Math.max(0, Math.floor(dev / 5)))
+      centBins[bin] += c.confidence
+    }
+    let bestBin = 10
+    let bestWeight = -1
+    for (let b = 0; b < 20; b++) {
+      // Smooth over +/-1 adjacent 5-cent bin
+      const w = centBins[(b + 19) % 20] * 0.5 + centBins[b] + centBins[(b + 1) % 20] * 0.5
+      if (w > bestWeight) {
+        bestWeight = w
+        bestBin = b
+      }
+    }
+    const tuningOffsetSemitones = ((bestBin * 5 + 2.5) - 50) / 100
+
+    // Reject single-frame octave/noise spikes (>13 semitones from both immediate neighbors) & align to calibrated tuning
+    const frames: TimedPitchFrame[] = []
+    for (let i = 0; i < rawCandidates.length; i++) {
+      const cur = rawCandidates[i]
+      if (i > 0 && i < rawCandidates.length - 1) {
+        const prev = rawCandidates[i - 1]
+        const next = rawCandidates[i + 1]
+        if (Math.abs(cur.midiFloat - prev.midiFloat) > 13 && Math.abs(cur.midiFloat - next.midiFloat) > 13) {
+          continue
+        }
+      }
+      frames.push({
+        timeSec: cur.timeSec,
+        midi: Math.round(cur.midiFloat - tuningOffsetSemitones),
+        frequency: cur.frequency,
+        confidence: cur.confidence,
+      })
     }
 
     onProgress?.(100)

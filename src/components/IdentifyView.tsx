@@ -204,6 +204,7 @@ export function IdentifyView({
   const activeTonicRef = useRef<number>(0)
   const liveFramesRef = useRef<TimedPitchFrame[]>([])
   const lastFlushAtRef = useRef<number>(0)
+  const lastValidMicAtRef = useRef<number>(0)
 
   const playQueuedRef = useRef<((track: RealRagaTrack) => Promise<void>) | null>(null)
   const onClearQueuedRef = useRef(onClearQueuedAudio)
@@ -256,11 +257,16 @@ export function IdentifyView({
 
   const handleObservation = (obs: PitchObservation) => {
     setLiveRms(obs.rms)
+    const now = performance.now()
     if (!obs.frequency || obs.confidence < 0.62) {
-      setLiveFreq(null)
-      setLiveSwara(null)
+      // Hold display smoothly for 350ms over brief breath gaps so UI never flickers up and down
+      if (now - lastValidMicAtRef.current > 350) {
+        setLiveFreq(null)
+        setLiveSwara(null)
+      }
       return
     }
+    lastValidMicAtRef.current = now
     const { midi, cents } = frequencyToNearestMidi(obs.frequency)
     const activeTonic = tonicModeRef.current === 'auto' ? activeTonicRef.current : tonicModeRef.current
     const { code } = midiToSwara(midi, activeTonic)
@@ -270,7 +276,6 @@ export function IdentifyView({
     setLiveCents(cents)
     setLiveSwara(code)
 
-    const now = performance.now()
     const elapsedSec = Math.max(0, (now - sessionStartRef.current) / 1000)
     liveFramesRef.current.push({
       timeSec: elapsedSec,
@@ -594,8 +599,8 @@ export function IdentifyView({
 
         {/* Center Listening Orb + Upload Dropzone */}
         <div className="grid gap-5 lg:grid-cols-[1fr_1fr] items-stretch">
-          {/* Mic Listening Column */}
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-soft)]/50 p-5 flex flex-col items-center justify-center text-center">
+          {/* Mic Listening Column — fixed status height prevents vertical bounce during live external audio */}
+          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-soft)]/50 p-5 min-h-[250px] flex flex-col items-center justify-center text-center">
             <div className="relative flex items-center justify-center mb-4">
               {isListeningMic && (
                 <span className="absolute h-28 w-28 rounded-full border-2 border-[var(--accent)] animate-pulse-ring" />
@@ -615,9 +620,9 @@ export function IdentifyView({
             </div>
 
             {isListeningMic ? (
-              <div className="space-y-1.5">
-                <div className="flex items-baseline justify-center gap-2.5">
-                  <span className="font-serif-editorial text-3xl text-[var(--accent)]">
+              <div className="h-[108px] w-full flex flex-col items-center justify-between overflow-hidden">
+                <div className="h-[38px] flex items-center justify-center gap-2">
+                  <span className="font-serif-editorial text-3xl leading-none text-[var(--accent)]">
                     {liveSwara ? <SwaraGlyph code={liveSwara} showFullWord /> : 'Listening…'}
                   </span>
                   {liveSwaraInfo && (
@@ -626,18 +631,20 @@ export function IdentifyView({
                     </span>
                   )}
                 </div>
-                {liveFreq && (
-                  <p className="text-xs font-mono-tech text-[var(--ink-muted)]">
-                    {midiToNoteName(frequencyToNearestMidi(liveFreq).midi)} · {liveFreq.toFixed(1)} Hz ({liveCents >= 0 ? '+' : ''}
-                    {liveCents}¢)
-                  </p>
-                )}
-                {dominantMatch && (
-                  <p className="text-[11px] font-mono-tech text-[var(--accent)]">
-                    Locking: {dominantMatch.raga.name} ({dominantMatch.confidence}%) · Sa={WESTERN_ROOTS[analysis.tonicSemitone]}
-                  </p>
-                )}
-                <div className="mx-auto h-1 w-36 overflow-hidden rounded-full bg-[var(--surface)]">
+
+                <p className="h-[18px] text-xs font-mono-tech text-[var(--ink-muted)] truncate max-w-full">
+                  {liveFreq
+                    ? `${midiToNoteName(frequencyToNearestMidi(liveFreq).midi)} · ${liveFreq.toFixed(1)} Hz (${liveCents >= 0 ? '+' : ''}${liveCents}¢)`
+                    : 'Waiting for clear melodic note…'}
+                </p>
+
+                <p className="h-[18px] text-[11px] font-mono-tech text-[var(--accent)] truncate max-w-full">
+                  {dominantMatch
+                    ? `Estimate: ${dominantMatch.raga.name} (${dominantMatch.confidence}%) · Sa=${WESTERN_ROOTS[analysis.tonicSemitone]}`
+                    : 'Sing or play a song near the mic…'}
+                </p>
+
+                <div className="mx-auto h-1.5 w-36 overflow-hidden rounded-full bg-[var(--surface)]">
                   <div
                     style={{ width: `${Math.min(100, Math.round(liveRms * 550))}%` }}
                     className="h-full rounded-full bg-[var(--accent)] transition-all duration-75"
@@ -645,7 +652,7 @@ export function IdentifyView({
                 </div>
               </div>
             ) : (
-              <div className="space-y-1">
+              <div className="h-[108px] flex flex-col items-center justify-center space-y-1">
                 <p className="text-sm font-semibold text-[var(--ink)]">Live Microphone Listen</p>
                 <p className="text-xs text-[var(--ink-muted)] max-w-xs">
                   Sing or play near your mic. Long-time tracking locks onto the single dominant Raga.
@@ -676,7 +683,7 @@ export function IdentifyView({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".mp3,.wav,.m4a,.aac,.ogg,.flac,.webm,.mp4,audio/*"
+              accept="audio/*,video/mpeg,video/mp4,.mpeg,.mpg,.mpga,.mp2,.opus,.amr,.3gp,.mp3,.wav,.m4a,.aac,.ogg,.oga,.flac,.webm,.mp4"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0]

@@ -33,6 +33,14 @@ export class VocalTrackerController {
   private smoothedFreq: number | null = null
   private prevRms = 0
   private lastOnsetAt = 0
+  private lastValidPitchAt = 0
+  private lastTelemetrySinging: {
+    smoothedFrequency: number
+    midiFloat: number
+    quantizedMidi: number
+    noteName: string
+    cents: number
+  } | null = null
   private wasSinging = false
   private contourHistory: Array<{ time: number; midi: number | null; rms: number }> = []
 
@@ -112,10 +120,19 @@ export class VocalTrackerController {
     this.analyser.fftSize = 2048
     this.analyser.smoothingTimeConstant = 0.0
 
-    // Route song cleanly to both analyser and speakers (with gentle volume so accompaniment stands out)
+    // Route song cleanly through 75Hz-2200Hz voice-bandpass filter into pitch analyser, while playing full mix to speakers
+    const hp = this.ctx.createBiquadFilter()
+    hp.type = 'highpass'
+    hp.frequency.value = 75
+    const lp = this.ctx.createBiquadFilter()
+    lp.type = 'lowpass'
+    lp.frequency.value = 2200
+
     const monitor = this.ctx.createGain()
-    monitor.gain.value = 0.65
-    mediaNode.connect(this.analyser)
+    monitor.gain.value = 0.72
+    mediaNode.connect(hp)
+    hp.connect(lp)
+    lp.connect(this.analyser)
     mediaNode.connect(monitor)
     monitor.connect(this.ctx.destination)
 
@@ -234,8 +251,9 @@ export class VocalTrackerController {
       let isSinging = false
       let onsetDetected = false
 
-      if (res.frequency && res.confidence > 0.68) {
+      if (res.frequency && res.confidence > 0.62) {
         isSinging = true
+        this.lastValidPitchAt = now
 
         // Octave-error guard: reject isolated single-frame 2x/0.5x jumps relative to running pitch
         let candidateFreq = res.frequency
@@ -264,15 +282,32 @@ export class VocalTrackerController {
           : nearestMidi
         noteName = midiToNoteName(quantizedMidi)
 
-        const rmsJump = res.rms > this.prevRms * 1.32 && res.rms > settings.sensitivity * 1.5
+        this.lastTelemetrySinging = {
+          smoothedFrequency: smoothedFreq,
+          midiFloat,
+          quantizedMidi,
+          noteName,
+          cents,
+        }
+
+        const rmsJump = res.rms > this.prevRms * 1.32 && res.rms > settings.sensitivity * 1.4
         const freshPhrase = !this.wasSinging
         if ((rmsJump || freshPhrase) && now - this.lastOnsetAt > 75) {
           onsetDetected = true
           this.lastOnsetAt = now
         }
+      } else if (this.lastTelemetrySinging && now - this.lastValidPitchAt < 165) {
+        // Hold brief consonant / breath dips cleanly for 165ms so sustained instruments play smooth legato
+        isSinging = true
+        smoothedFreq = this.lastTelemetrySinging.smoothedFrequency
+        midiFloat = this.lastTelemetrySinging.midiFloat
+        quantizedMidi = this.lastTelemetrySinging.quantizedMidi
+        noteName = this.lastTelemetrySinging.noteName
+        cents = this.lastTelemetrySinging.cents
       } else {
         this.freqHistory = []
         this.smoothedFreq = null
+        this.lastTelemetrySinging = null
       }
 
       this.wasSinging = isSinging

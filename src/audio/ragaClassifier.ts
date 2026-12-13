@@ -141,23 +141,27 @@ function scoreRagaForHistogram(
   const scaleScore = Math.max(0, inScaleWeight * 42 - offScaleWeight * 38)
 
   // 2. Coverage, Jati specificity & Superset Parsimony (18 pts max)
-  // Core swaras (>=3.2%) earn full credit; transient 1.8-3.2% glides count partially so 7-note supersets don't beat 5-note Audav ragas
+  // Core swaras (>=3.2%, or >=4.5% for 8+ note mixed ragas) earn full credit so wide chromatic ragas like Pilu/Bihagda don't win over noise glides
+  const coreThresh = raga.swaras.length >= 8 ? 0.045 : 0.032
   let effectiveCovered = 0
   let missingEssential = 0
   for (const s of raga.swaras) {
     const w = histogram[s] || 0
-    if (w >= 0.032) effectiveCovered += 1
+    if (w >= coreThresh) effectiveCovered += 1
     else if (w >= 0.018) effectiveCovered += 0.35
     else missingEssential += 1
   }
   const matchedFraction = effectiveCovered / Math.max(1, raga.swaras.length)
   const supersetPenalty =
-    raga.swaras.length >= 6 && missingEssential > 0 ? Math.min(10, missingEssential * 3.5) : 0
+    raga.swaras.length >= 6 && missingEssential > 0 ? Math.min(14, missingEssential * 4.2) : 0
   const audavNoisePenalty =
     raga.swaras.length <= 5 && offScaleWeight >= 0.08
       ? Math.min(18, offScaleWeight * 85)
       : 0
-  const coverageScore = Math.max(0, matchedFraction * 18 - supersetPenalty - audavNoisePenalty)
+  const coverageScore = Math.max(
+    0,
+    matchedFraction * 18 - supersetPenalty - audavNoisePenalty,
+  )
 
   // 3. Vadi, Samvadi & Nyas resting note prominence (17 pts max)
   const vadiSemi = SWARA_CODE_TO_SEMITONE[raga.vadi]
